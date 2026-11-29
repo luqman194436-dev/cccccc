@@ -12,7 +12,17 @@ enum class ConveyorSegment {
 enum class TrackLoopShape {
   LEVEL1_OVAL,
   LEVEL2_ROUNDED_OVAL,
+  LEVEL4_HEART_LOOP,
+  LEVEL5_BOOT_LOOP,
 }
+
+fun trackShapeForLevel(levelNumber: Int): TrackLoopShape =
+  when {
+    levelNumber <= 1 -> TrackLoopShape.LEVEL1_OVAL
+    levelNumber == 4 -> TrackLoopShape.LEVEL4_HEART_LOOP
+    levelNumber == 5 -> TrackLoopShape.LEVEL5_BOOT_LOOP
+    else -> TrackLoopShape.LEVEL2_ROUNDED_OVAL
+  }
 
 data class LaneSample(
   val x: Float,
@@ -47,20 +57,22 @@ class LaneGeometry(
   val passengerSpriteWidthDp: Float = 15.4f * spriteScaleBase * sizeScale
   val passengerSpriteHeightDp: Float = passengerSpriteWidthDp * (216f / 180f) * 0.92f
   val safeHalfRoadWidthDp: Float =
-    if (trackShape == TrackLoopShape.LEVEL2_ROUNDED_OVAL) {
-      minOf(widthDp * 0.0650f, heightDp * 0.0207f).coerceAtLeast(15.2f)
-    } else {
-      minOf(widthDp * 0.0610f, heightDp * 0.0204f).coerceAtLeast(15.2f)
+    when (trackShape) {
+      TrackLoopShape.LEVEL5_BOOT_LOOP -> minOf(widthDp * 0.0625f, heightDp * 0.0212f).coerceAtLeast(15.2f)
+      TrackLoopShape.LEVEL4_HEART_LOOP -> minOf(widthDp * 0.0640f, heightDp * 0.0210f).coerceAtLeast(15.2f)
+      TrackLoopShape.LEVEL2_ROUNDED_OVAL -> minOf(widthDp * 0.0650f, heightDp * 0.0207f).coerceAtLeast(15.2f)
+      TrackLoopShape.LEVEL1_OVAL -> minOf(widthDp * 0.0610f, heightDp * 0.0204f).coerceAtLeast(15.2f)
     }
   val colStepDp: Float = passengerSpriteWidthDp * 0.58f
   val passengerSlotWidthDp: Float = colStepDp
   val passengerWidthDp: Float = passengerSpriteWidthDp * 0.78f
   val rowSpacingDp: Float
   val armHoldStopOffsetDp: Float =
-    if (trackShape == TrackLoopShape.LEVEL2_ROUNDED_OVAL) {
-      0.070f * widthDp + passengerSpriteWidthDp * 0.55f
-    } else {
-      0.073f * widthDp + passengerSpriteWidthDp * 0.55f
+    when (trackShape) {
+      TrackLoopShape.LEVEL5_BOOT_LOOP -> 0.066f * widthDp + passengerSpriteWidthDp * 0.55f
+      TrackLoopShape.LEVEL4_HEART_LOOP -> 0.066f * widthDp + passengerSpriteWidthDp * 0.55f
+      TrackLoopShape.LEVEL2_ROUNDED_OVAL -> 0.070f * widthDp + passengerSpriteWidthDp * 0.55f
+      TrackLoopShape.LEVEL1_OVAL -> 0.073f * widthDp + passengerSpriteWidthDp * 0.55f
     }
 
   private val ringPoints: List<ArcPoint>
@@ -78,7 +90,171 @@ class LaneGeometry(
   val boardingEndDp: Float
 
   init {
-    if (trackShape == TrackLoopShape.LEVEL2_ROUNDED_OVAL) {
+    if (trackShape == TrackLoopShape.LEVEL5_BOOT_LOOP) {
+      // Exact asymmetric boot-shaped loop & arms extracted from game_road_loop_level5.png scaled into top 0.324f box (CLOCKWISE)
+      val rH = 0.324f
+      val ringControl = listOf(
+        pt(0.2555f, 0.5208f * rH), // 0: 9 o'clock left arm junction
+        pt(0.2632f, 0.4448f * rH), // 1: upper-left corner
+        pt(0.3095f, 0.3920f * rH), // 2: top-left arch
+        pt(0.3743f, 0.3754f * rH), // 3: top straight left
+        pt(0.4409f, 0.3735f * rH), // 4: top straight mid
+        pt(0.5071f, 0.3852f * rH), // 5: top-right curve entry
+        pt(0.5610f, 0.4319f * rH), // 6: top-right corner (right arm merges right after)
+        pt(0.5688f, 0.5025f * rH), // 7: neck upper vertical
+        pt(0.5754f, 0.5753f * rH), // 8: neck lower vertical
+        pt(0.6153f, 0.6333f * rH), // 9: inner bend into lobe
+        pt(0.6789f, 0.6669f * rH), // 10: lobe top slope
+        pt(0.7350f, 0.7094f * rH), // 11: lobe upper-right corner
+        pt(0.7542f, 0.7812f * rH), // 12: lobe far-right
+        pt(0.7340f, 0.8509f * rH), // 13: lobe lower-right corner
+        pt(0.6769f, 0.8864f * rH), // 14: bottom straight right
+        pt(0.6112f, 0.8947f * rH), // 15: bottom straight mid-right
+        pt(0.5431f, 0.8975f * rH), // 16: bottom straight near gate
+        pt(0.4754f, 0.8981f * rH), // 17: 6 o'clock bottom center (boarding gate)
+        pt(0.4070f, 0.8980f * rH), // 18: bottom straight left of gate
+        pt(0.3400f, 0.8914f * rH), // 19: bottom straight left
+        pt(0.2755f, 0.8400f * rH), // 20: bottom-left corner
+        pt(0.2559f, 0.7478f * rH), // 21: left vertical lower
+        pt(0.2552f, 0.6739f * rH), // 22: left vertical mid
+        pt(0.2555f, 0.5976f * rH), // 23: left vertical upper
+      )
+      val stepsPerSeg = 12
+      ringPoints = buildClosedCatmullRom(ringControl, stepsPerSeg = stepsPerSeg)
+      ringLenDp = ringPoints.last().dist
+      rowSpacingDp = maxOf(9.4f * spriteScaleBase, ringLenDp / 46f)
+
+      val leftEntryIdx = 2
+      val rightEntryIdx = 6 * stepsPerSeg + 6
+      leftEntryRingDistDp = ringPoints[leftEntryIdx].dist
+      rightEntryRingDistDp = ringPoints[rightEntryIdx].dist
+      boardingGateCenterDp = ringPoints[16 * stepsPerSeg + 8].dist
+      boardingGateHalfWindowDp = maxOf(rowSpacingDp * 1.05f, 11.5f * spriteScaleBase)
+      boardingStartDp = wrapRing(boardingGateCenterDp - boardingGateHalfWindowDp)
+      boardingEndDp = wrapRing(boardingGateCenterDp + boardingGateHalfWindowDp)
+
+      val leftJoinPt = ringPoints[leftEntryIdx]
+      val leftJoinLookAhead = ringPoints[(leftEntryIdx + 6).coerceAtMost(ringPoints.lastIndex)]
+      val leftArmControl = listOf(
+        pt(0.0360f, 0.0000f * rH),
+        pt(0.0360f, 0.0725f * rH),
+        pt(0.0365f, 0.1481f * rH),
+        pt(0.0375f, 0.2237f * rH),
+        pt(0.0405f, 0.2987f * rH),
+        pt(0.0460f, 0.3738f * rH),
+        pt(0.0560f, 0.4447f * rH),
+        pt(0.0920f, 0.5030f * rH),
+        pt(0.1570f, 0.5255f * rH),
+        leftJoinPt.x to leftJoinPt.y,
+      )
+      leftArmPoints =
+        buildOpenCatmullRom(
+          control = leftArmControl,
+          stepsPerSeg = 20,
+          endLookAhead = leftJoinLookAhead.x to leftJoinLookAhead.y,
+        )
+      leftArmLenDp = leftArmPoints.last().dist
+
+      val rightJoinPt = ringPoints[rightEntryIdx]
+      val rightJoinLookAhead = ringPoints[(rightEntryIdx + 6).coerceAtMost(ringPoints.lastIndex)]
+      val rightArmControl = listOf(
+        pt(0.8737f, 0.0000f * rH),
+        pt(0.8737f, 0.0444f * rH),
+        pt(0.8700f, 0.1206f * rH),
+        pt(0.8645f, 0.1967f * rH),
+        pt(0.8548f, 0.2715f * rH),
+        pt(0.8367f, 0.3462f * rH),
+        pt(0.8020f, 0.4100f * rH),
+        pt(0.7461f, 0.4472f * rH),
+        pt(0.6813f, 0.4648f * rH),
+        rightJoinPt.x to rightJoinPt.y,
+      )
+      rightArmPoints =
+        buildOpenCatmullRom(
+          control = rightArmControl,
+          stepsPerSeg = 20,
+          endLookAhead = rightJoinLookAhead.x to rightJoinLookAhead.y,
+        )
+      rightArmLenDp = rightArmPoints.last().dist
+    } else if (trackShape == TrackLoopShape.LEVEL4_HEART_LOOP) {
+      // Exact heart/M-shaped loop & arms extracted from game_road_loop_level4.png scaled into top 0.324f box (CLOCKWISE)
+      val rH = 0.324f
+      val ringControl = listOf(
+        pt(0.2785f, 0.7000f * rH), // 0: 9 o'clock left curve mid
+        pt(0.2980f, 0.5950f * rH), // 1: 10 o'clock upper-left rise
+        pt(0.3600f, 0.5270f * rH), // 2: top-left lobe peak
+        pt(0.4250f, 0.5650f * rH), // 3: top-left inner descent
+        pt(0.5000f, 0.6034f * rH), // 4: 12 o'clock center dip
+        pt(0.5750f, 0.5650f * rH), // 5: top-right inner ascent
+        pt(0.6400f, 0.5270f * rH), // 6: top-right lobe peak
+        pt(0.7020f, 0.5950f * rH), // 7: 2 o'clock upper-right descent
+        pt(0.7215f, 0.7000f * rH), // 8: 3 o'clock right curve mid
+        pt(0.7050f, 0.8050f * rH), // 9: 4 o'clock lower-right curve
+        pt(0.6450f, 0.8760f * rH), // 10: bottom-right corner
+        pt(0.5750f, 0.9000f * rH), // 11: bottom straight right
+        pt(0.5000f, 0.9025f * rH), // 12: 6 o'clock bottom center (boarding gate)
+        pt(0.4250f, 0.9000f * rH), // 13: bottom straight left
+        pt(0.3550f, 0.8760f * rH), // 14: bottom-left corner
+        pt(0.2950f, 0.8050f * rH), // 15: 8 o'clock lower-left curve
+      )
+      val stepsPerSeg = 16
+      ringPoints = buildClosedCatmullRom(ringControl, stepsPerSeg = stepsPerSeg)
+      ringLenDp = ringPoints.last().dist
+      rowSpacingDp = maxOf(9.4f * spriteScaleBase, ringLenDp / 46f)
+
+      val leftEntryIdx = 2
+      val rightEntryIdx = 8 * stepsPerSeg - 2
+      leftEntryRingDistDp = ringPoints[leftEntryIdx].dist
+      rightEntryRingDistDp = ringPoints[rightEntryIdx].dist
+      boardingGateCenterDp = ringPoints[12 * stepsPerSeg].dist
+      boardingGateHalfWindowDp = maxOf(rowSpacingDp * 1.05f, 11.5f * spriteScaleBase)
+      boardingStartDp = wrapRing(boardingGateCenterDp - boardingGateHalfWindowDp)
+      boardingEndDp = wrapRing(boardingGateCenterDp + boardingGateHalfWindowDp)
+
+      val leftJoinPt = ringPoints[leftEntryIdx]
+      val leftJoinLookAhead = ringPoints[(leftEntryIdx + 6).coerceAtMost(ringPoints.lastIndex)]
+      val leftArmControl = listOf(
+        pt(0.1073f, 0.000f * rH),
+        pt(0.0894f, 0.120f * rH),
+        pt(0.0747f, 0.240f * rH),
+        pt(0.0674f, 0.360f * rH),
+        pt(0.0723f, 0.480f * rH),
+        pt(0.0840f, 0.560f * rH),
+        pt(0.1180f, 0.620f * rH),
+        pt(0.1600f, 0.655f * rH),
+        pt(0.2050f, 0.672f * rH),
+        leftJoinPt.x to leftJoinPt.y,
+      )
+      leftArmPoints =
+        buildOpenCatmullRom(
+          control = leftArmControl,
+          stepsPerSeg = 20,
+          endLookAhead = leftJoinLookAhead.x to leftJoinLookAhead.y,
+        )
+      leftArmLenDp = leftArmPoints.last().dist
+
+      val rightJoinPt = ringPoints[rightEntryIdx]
+      val rightJoinLookAhead = ringPoints[(rightEntryIdx + 6).coerceAtMost(ringPoints.lastIndex)]
+      val rightArmControl = listOf(
+        pt(0.8927f, 0.000f * rH),
+        pt(0.9106f, 0.120f * rH),
+        pt(0.9253f, 0.240f * rH),
+        pt(0.9326f, 0.360f * rH),
+        pt(0.9277f, 0.480f * rH),
+        pt(0.9160f, 0.560f * rH),
+        pt(0.8820f, 0.620f * rH),
+        pt(0.8400f, 0.655f * rH),
+        pt(0.7950f, 0.672f * rH),
+        rightJoinPt.x to rightJoinPt.y,
+      )
+      rightArmPoints =
+        buildOpenCatmullRom(
+          control = rightArmControl,
+          stepsPerSeg = 20,
+          endLookAhead = rightJoinLookAhead.x to rightJoinLookAhead.y,
+        )
+      rightArmLenDp = rightArmPoints.last().dist
+    } else if (trackShape == TrackLoopShape.LEVEL2_ROUNDED_OVAL) {
       // Exact rounded-oval center track extracted from game_rounded_road_loop_level2.png (CLOCKWISE)
       val ringControl = listOf(
         pt(0.2165f, 0.2350f), // 0: 9 o'clock left curve mid
@@ -281,6 +457,47 @@ class LaneGeometry(
   ): Float = 1.0f
 
   private fun localAsphaltHalfWidthDp(segment: ConveyorSegment, s: LaneSample, distDp: Float = 0f): Float {
+    if (trackShape == TrackLoopShape.LEVEL5_BOOT_LOOP) {
+      val ringVerticalHalf = 0.0212f * heightDp
+      val ringHorizontalHalf = 0.0625f * widthDp
+      if (segment == ConveyorSegment.RING) {
+        return s.nx * s.nx * ringHorizontalHalf + s.ny * s.ny * ringVerticalHalf
+      }
+      val armLen = if (segment == ConveyorSegment.LEFT_ARM) leftArmLenDp else rightArmLenDp
+      val blendStart = (armLen - armHoldStopOffsetDp).coerceAtLeast(0f)
+      val joinBlend =
+        if (distDp > blendStart && armHoldStopOffsetDp > 0.01f) {
+          ((distDp - blendStart) / armHoldStopOffsetDp).coerceIn(0f, 1f)
+        } else {
+          0f
+        }
+      val armVerticalHalf = 0.0215f * heightDp
+      val armHorizontalHalf =
+        if (segment == ConveyorSegment.LEFT_ARM) 0.0450f * widthDp else 0.0625f * widthDp
+      val verticalHalf = armVerticalHalf + (ringVerticalHalf - armVerticalHalf) * joinBlend
+      val horizontalHalf = armHorizontalHalf + (ringHorizontalHalf - armHorizontalHalf) * joinBlend
+      return s.nx * s.nx * horizontalHalf + s.ny * s.ny * verticalHalf
+    }
+    if (trackShape == TrackLoopShape.LEVEL4_HEART_LOOP) {
+      val ringVerticalHalf = 0.0210f * heightDp
+      val ringHorizontalHalf = 0.0640f * widthDp
+      if (segment == ConveyorSegment.RING) {
+        return s.nx * s.nx * ringHorizontalHalf + s.ny * s.ny * ringVerticalHalf
+      }
+      val armLen = if (segment == ConveyorSegment.LEFT_ARM) leftArmLenDp else rightArmLenDp
+      val blendStart = (armLen - armHoldStopOffsetDp).coerceAtLeast(0f)
+      val joinBlend =
+        if (distDp > blendStart && armHoldStopOffsetDp > 0.01f) {
+          ((distDp - blendStart) / armHoldStopOffsetDp).coerceIn(0f, 1f)
+        } else {
+          0f
+        }
+      val armVerticalHalf = 0.0214f * heightDp
+      val armHorizontalHalf = 0.0620f * widthDp
+      val verticalHalf = armVerticalHalf + (ringVerticalHalf - armVerticalHalf) * joinBlend
+      val horizontalHalf = armHorizontalHalf + (ringHorizontalHalf - armHorizontalHalf) * joinBlend
+      return s.nx * s.nx * horizontalHalf + s.ny * s.ny * verticalHalf
+    }
     if (trackShape == TrackLoopShape.LEVEL2_ROUNDED_OVAL) {
       val ringVerticalHalf = 0.0206f * heightDp
       val ringHorizontalHalf = 0.0650f * widthDp

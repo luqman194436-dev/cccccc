@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.map
 private val Context.gameDataStore: DataStore<Preferences> by preferencesDataStore(name = "bus_jam_prefs")
 
 data class PlayerProgress(
-  val currentLevel: Int = 1,
+  val currentLevel: Int = 4,
   val coins: Int = 160,
   val boardBoosters: Int = 0,
   val refreshBoosters: Int = 0,
@@ -55,7 +55,7 @@ class GamePreferencesRepository(private val context: Context) {
   val progressFlow: Flow<PlayerProgress> =
     context.gameDataStore.data.map { prefs ->
       PlayerProgress(
-        currentLevel = (prefs[Keys.CURRENT_LEVEL] ?: 1).coerceAtLeast(1),
+        currentLevel = (prefs[Keys.CURRENT_LEVEL] ?: 4).coerceAtLeast(1),
         coins = (prefs[Keys.COINS] ?: 160).coerceAtLeast(0),
         boardBoosters = (prefs[Keys.BOARD_BOOSTERS] ?: 0).coerceAtLeast(0),
         refreshBoosters = (prefs[Keys.REFRESH_BOOSTERS] ?: 0).coerceAtLeast(0),

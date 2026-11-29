@@ -62,9 +62,17 @@ class MainActivity : ComponentActivity() {
         val gameViewModel: GameViewModel = viewModel()
         val progress by gameViewModel.progress.collectAsStateWithLifecycle()
         val uiState by gameViewModel.uiState.collectAsStateWithLifecycle()
-        var inGame by rememberSaveable { mutableStateOf(false) }
+        var inGame by rememberSaveable { mutableStateOf(true) }
+        var didLaunchLevel4 by rememberSaveable { mutableStateOf(false) }
         var pendingTransitionTarget by remember { mutableStateOf<Pair<Boolean, Int?>?>(null) }
         val irisOpenFraction = remember { Animatable(1f) }
+
+        LaunchedEffect(Unit) {
+          if (!didLaunchLevel4) {
+            didLaunchLevel4 = true
+            gameViewModel.openLevelDirectly(4)
+          }
+        }
 
         LaunchedEffect(pendingTransitionTarget) {
           val target = pendingTransitionTarget ?: return@LaunchedEffect

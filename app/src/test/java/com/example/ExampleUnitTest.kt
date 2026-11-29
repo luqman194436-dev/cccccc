@@ -19,7 +19,7 @@ class ExampleUnitTest {
 
   @Test
   fun classicLevels_haveNoOverlapsAndAreSolvable() {
-    for (lvl in listOf(1, 3)) {
+    for (lvl in listOf(1, 3, 4, 5)) {
       val def = LevelRepository.getLevel(lvl)
       val entities =
         def.vehicles.mapIndexed { idx, spec ->
@@ -30,6 +30,10 @@ class ExampleUnitTest {
             capacity = spec.capacity,
             x = spec.x,
             y = spec.y,
+            customAngleDeg = spec.customAngleDeg,
+            isMystery = spec.isMystery,
+            lengthOverrideCells = spec.lengthOverrideCells,
+            widthOverrideCells = spec.widthOverrideCells,
           )
         }
       for (i in entities.indices) {
@@ -37,7 +41,7 @@ class ExampleUnitTest {
         for (j in i + 1 until entities.size) {
           val boxB = CollisionEngine.boxForVehicle(entities[j])
           assertFalse(
-            "Level $lvl buses ${i + 1} and ${j + 1} overlap",
+            "Level $lvl buses ${i + 1} (${entities[i].color}, x=${entities[i].x}, y=${entities[i].y}) and ${j + 1} (${entities[j].color}, x=${entities[j].x}, y=${entities[j].y}) overlap",
             CollisionEngine.overlaps(boxA, boxB),
           )
         }
@@ -57,7 +61,7 @@ class ExampleUnitTest {
       }
       assertTrue(
         "Level $lvl stuck (${remaining.size}): " +
-          remaining.joinToString { "#${it.id}(${it.color},${it.direction},x=${it.x},y=${it.y})" },
+          remaining.joinToString { "#${it.id}(${it.color},ang=${it.effectiveAngleDeg},m=${it.isMystery},x=${it.x},y=${it.y})" },
         remaining.isEmpty(),
       )
       assertEquals(
@@ -66,6 +70,193 @@ class ExampleUnitTest {
         def.passengerSequence.size,
       )
     }
+  }
+
+  @Test
+  fun level4_mysteryBusesAreBlockedInitiallyAndRevealSequentially() {
+    val def = LevelRepository.getLevel(4)
+    assertEquals(53, def.vehicles.size)
+    assertEquals(16, def.vehicles.count { it.isMystery })
+
+    val entities =
+      def.vehicles.mapIndexed { idx, spec ->
+        VehicleEntity(
+          id = idx + 1,
+          color = spec.color,
+          direction = spec.direction,
+          capacity = spec.capacity,
+          x = spec.x,
+          y = spec.y,
+          customAngleDeg = spec.customAngleDeg,
+          isMystery = spec.isMystery,
+          lengthOverrideCells = spec.lengthOverrideCells,
+          widthOverrideCells = spec.widthOverrideCells,
+        )
+      }
+
+    // Check every bus stays inside grid bounds
+    for (v in entities) {
+      val corners = CollisionEngine.boxForVehicle(v).corners()
+      for ((px, py) in corners) {
+        assertTrue("Bus #${v.id} x=$px out of bounds", px >= -0.05f && px <= def.gridCols + 0.05f)
+        assertTrue("Bus #${v.id} y=$py out of bounds", py >= -0.05f && py <= def.gridRows + 0.05f)
+      }
+    }
+
+    // Verify zero visual body overlap (tight margins) between all 52 buses
+    for (i in entities.indices) {
+      val a = entities[i]
+      val visA =
+        CollisionEngine.boxFor(
+          cx = a.x,
+          cy = a.y,
+          lengthInCells = a.lengthInCells,
+          widthInCells = a.widthInCells,
+          angleDeg = a.effectiveAngleDeg,
+          shrinkMargin = 0.03f,
+          shrinkWidthMargin = 0.04f,
+        )
+      for (j in i + 1 until entities.size) {
+        val b = entities[j]
+        val visB =
+          CollisionEngine.boxFor(
+            cx = b.x,
+            cy = b.y,
+            lengthInCells = b.lengthInCells,
+            widthInCells = b.widthInCells,
+            angleDeg = b.effectiveAngleDeg,
+            shrinkMargin = 0.03f,
+            shrinkWidthMargin = 0.04f,
+          )
+        assertFalse(
+          "Level 4 visual overlap between #${a.id}(x=${a.x},y=${a.y},ang=${a.effectiveAngleDeg}) and #${b.id}(x=${b.x},y=${b.y},ang=${b.effectiveAngleDeg})",
+          CollisionEngine.overlaps(visA, visB),
+        )
+      }
+    }
+
+    // All 15 mystery buses must be blocked at start
+    val initiallyClearMystery =
+      entities.filter {
+        it.isMystery && CollisionEngine.checkPath(it, entities, def.gridCols, def.gridRows).isClear
+      }
+    assertTrue(
+      "Mystery buses should be blocked at start, but these were clear: " +
+        initiallyClearMystery.joinToString { "#${it.id}(x=${it.x},y=${it.y},ang=${it.effectiveAngleDeg})" },
+      initiallyClearMystery.isEmpty(),
+    )
+
+    // Simulate clearing clear buses one-by-one and verify every mystery bus opens before it can exit
+    val sim = entities.toMutableList()
+    var revealedCount = 0
+    while (sim.isNotEmpty()) {
+      // Reveal step matching revealClearMysteryVehicles
+      for (k in sim.indices) {
+        val v = sim[k]
+        if (v.isMystery && CollisionEngine.checkPath(v, sim, def.gridCols, def.gridRows).isClear) {
+          sim[k] = v.copy(isMystery = false)
+          revealedCount++
+        }
+      }
+      val nextClear =
+        sim.firstOrNull { !it.isMystery && CollisionEngine.checkPath(it, sim, def.gridCols, def.gridRows).isClear }
+      assertNotNull("Expected an unblocked revealed bus to exit (${sim.size} remaining)", nextClear)
+      sim.remove(nextClear!!)
+    }
+    assertEquals(16, revealedCount)
+
+    assertTrue("Level 4 must be DFS solvable", CollisionEngine.canClearAll(entities, emptyList(), def.gridCols, def.gridRows))
+  }
+
+  @Test
+  fun level5_mysteryBusesAreBlockedInitiallyAndRevealSequentially() {
+    val def = LevelRepository.getLevel(5)
+    assertEquals(58, def.vehicles.size)
+    assertEquals(9, def.vehicles.count { it.isMystery })
+
+    val entities =
+      def.vehicles.mapIndexed { idx, spec ->
+        VehicleEntity(
+          id = idx + 1,
+          color = spec.color,
+          direction = spec.direction,
+          capacity = spec.capacity,
+          x = spec.x,
+          y = spec.y,
+          customAngleDeg = spec.customAngleDeg,
+          isMystery = spec.isMystery,
+          lengthOverrideCells = spec.lengthOverrideCells,
+          widthOverrideCells = spec.widthOverrideCells,
+        )
+      }
+
+    for (v in entities) {
+      val corners = CollisionEngine.boxForVehicle(v).corners()
+      for ((px, py) in corners) {
+        assertTrue("Bus #${v.id} x=$px out of bounds", px >= -0.05f && px <= def.gridCols + 0.05f)
+        assertTrue("Bus #${v.id} y=$py out of bounds", py >= -0.05f && py <= def.gridRows + 0.05f)
+      }
+    }
+
+    for (i in entities.indices) {
+      val a = entities[i]
+      val visA =
+        CollisionEngine.boxFor(
+          cx = a.x,
+          cy = a.y,
+          lengthInCells = a.lengthInCells,
+          widthInCells = a.widthInCells,
+          angleDeg = a.effectiveAngleDeg,
+          shrinkMargin = 0.03f,
+          shrinkWidthMargin = 0.04f,
+        )
+      for (j in i + 1 until entities.size) {
+        val b = entities[j]
+        val visB =
+          CollisionEngine.boxFor(
+            cx = b.x,
+            cy = b.y,
+            lengthInCells = b.lengthInCells,
+            widthInCells = b.widthInCells,
+            angleDeg = b.effectiveAngleDeg,
+            shrinkMargin = 0.03f,
+            shrinkWidthMargin = 0.04f,
+          )
+        assertFalse(
+          "Level 5 visual overlap between #${a.id}(x=${a.x},y=${a.y},ang=${a.effectiveAngleDeg}) and #${b.id}(x=${b.x},y=${b.y},ang=${b.effectiveAngleDeg})",
+          CollisionEngine.overlaps(visA, visB),
+        )
+      }
+    }
+
+    val initiallyClearMystery =
+      entities.filter {
+        it.isMystery && CollisionEngine.checkPath(it, entities, def.gridCols, def.gridRows).isClear
+      }
+    assertTrue(
+      "Mystery buses should be blocked at start, but these were clear: " +
+        initiallyClearMystery.joinToString { "#${it.id}(x=${it.x},y=${it.y},ang=${it.effectiveAngleDeg})" },
+      initiallyClearMystery.isEmpty(),
+    )
+
+    val sim = entities.toMutableList()
+    var revealedCount = 0
+    while (sim.isNotEmpty()) {
+      for (k in sim.indices) {
+        val v = sim[k]
+        if (v.isMystery && CollisionEngine.checkPath(v, sim, def.gridCols, def.gridRows).isClear) {
+          sim[k] = v.copy(isMystery = false)
+          revealedCount++
+        }
+      }
+      val nextClear =
+        sim.firstOrNull { !it.isMystery && CollisionEngine.checkPath(it, sim, def.gridCols, def.gridRows).isClear }
+      assertNotNull("Expected an unblocked revealed bus to exit (${sim.size} remaining)", nextClear)
+      sim.remove(nextClear!!)
+    }
+    assertEquals(9, revealedCount)
+
+    assertTrue("Level 5 must be DFS solvable", CollisionEngine.canClearAll(entities, emptyList(), def.gridCols, def.gridRows))
   }
 
   @Test

@@ -47,6 +47,8 @@ class AssetManager(context: Context) {
   private val arrowsStrip: ImageBitmap?
   private val noAdsAnimSheet: ImageBitmap?
   private val starterPackAnimSheet: ImageBitmap?
+  private val vipHelicopterBody: ImageBitmap?
+  private val vipHelicopterRotorSheet: ImageBitmap?
 
   init {
     // Load exact user-provided glossy chibi sprite rows:
@@ -101,6 +103,8 @@ class AssetManager(context: Context) {
     arrowsStrip = loadBitmap("arrows_strip.png")
     noAdsAnimSheet = loadBitmap("no_ads_anim_sheet.png")
     starterPackAnimSheet = loadBitmap("starter_pack_anim_sheet.png")
+    vipHelicopterBody = loadBitmap("vip_helicopter_body.png")
+    vipHelicopterRotorSheet = loadBitmap("vip_helicopter_rotor_sheet.png")
   }
 
   private fun extractPixels(bmp: Bitmap?): IntArray? {
@@ -200,29 +204,68 @@ class AssetManager(context: Context) {
       ?: getBusSprite(color, BusView.TOP_REAR)
   }
 
+  data class OrthoSpriteSpec(
+    val color: VehicleColor,
+    val lengthInCells: Float,
+    val widthInCells: Float = 0.84f,
+    val isMystery: Boolean = false,
+    val uprightMysteryGlyph: Boolean = true,
+  )
+
   fun getOrthoBusSprite(
     color: VehicleColor,
     angleDeg: Float,
     lengthInCells: Float,
     widthInCells: Float = 0.84f,
+    isMystery: Boolean = false,
+    uprightMysteryGlyph: Boolean = true,
   ): ImageBitmap {
     val normAngle = (((angleDeg % 360f) + 360f) % 360f)
-    val qAngle = ((normAngle / 5f).roundToInt() * 5) % 360
+    val qAngle = ((normAngle / 30f).roundToInt() * 30) % 360
     val qLen = (lengthInCells * 100f).roundToInt()
     val qWid = (widthInCells * 100f).roundToInt()
-    val key = "${color.name}_${qAngle}_${qLen}_${qWid}"
+    val colorKey =
+      if (isMystery) (if (uprightMysteryGlyph) "MYSTERY_UP" else "MYSTERY_LOCAL")
+      else color.name
+    val key = "${colorKey}_${qAngle}_${qLen}_${qWid}"
     orthoBusSprites[key]?.let { return it }
-    synchronized(recolorLock) {
-      orthoBusSprites[key]?.let { return it }
-      val rendered =
-        IsoBusSpriteFactory.renderOrthoBus(
-          busColor = color,
-          angleDeg = qAngle.toFloat(),
-          lengthInCells = qLen / 100f,
-          widthInCells = qWid / 100f,
-        )
-      orthoBusSprites[key] = rendered
-      return rendered
+    val rendered =
+      IsoBusSpriteFactory.renderOrthoBus(
+        busColor = color,
+        angleDeg = qAngle.toFloat(),
+        lengthInCells = qLen / 100f,
+        widthInCells = qWid / 100f,
+        isMystery = isMystery,
+        uprightMysteryGlyph = uprightMysteryGlyph,
+      )
+    return orthoBusSprites.putIfAbsent(key, rendered) ?: rendered
+  }
+
+  fun prewarmOrthoBusSprites(specs: Collection<OrthoSpriteSpec>) {
+    if (specs.isEmpty()) return
+    val seenArchetypes = HashSet<String>(specs.size)
+    for (spec in specs) {
+      val qLen = (spec.lengthInCells * 100f).roundToInt()
+      val qWid = (spec.widthInCells * 100f).roundToInt()
+      val colorKey =
+        if (spec.isMystery) (if (spec.uprightMysteryGlyph) "MYSTERY_UP" else "MYSTERY_LOCAL")
+        else spec.color.name
+      val archKey = "${colorKey}_${qLen}_${qWid}"
+      if (!seenArchetypes.add(archKey)) continue
+      for (qAngle in 0 until 360 step 30) {
+        val key = "${archKey}_${qAngle}"
+        if (orthoBusSprites.containsKey(key)) continue
+        val rendered =
+          IsoBusSpriteFactory.renderOrthoBus(
+            busColor = spec.color,
+            angleDeg = qAngle.toFloat(),
+            lengthInCells = qLen / 100f,
+            widthInCells = qWid / 100f,
+            isMystery = spec.isMystery,
+            uprightMysteryGlyph = spec.uprightMysteryGlyph,
+          )
+        orthoBusSprites.putIfAbsent(key, rendered)
+      }
     }
   }
 
@@ -231,6 +274,21 @@ class AssetManager(context: Context) {
   fun getNoAdsAnimSheet(): ImageBitmap? = noAdsAnimSheet
 
   fun getStarterPackAnimSheet(): ImageBitmap? = starterPackAnimSheet
+
+  fun getVipHelicopterBody(): ImageBitmap? = vipHelicopterBody
+
+  fun getVipHelicopterRotorSheet(): ImageBitmap? = vipHelicopterRotorSheet
+
+  companion object {
+    @Volatile private var instance: AssetManager? = null
+
+    fun getInstance(context: Context): AssetManager {
+      return instance
+        ?: synchronized(this) {
+          instance ?: AssetManager(context.applicationContext).also { instance = it }
+        }
+    }
+  }
 }
 
 internal fun targetRgbForPassenger(color: VehicleColor): Triple<Float, Float, Float> {
@@ -450,5 +508,5 @@ internal fun recolorGreenBusPixels(srcPixels: IntArray, color: VehicleColor): In
 @Composable
 fun rememberAssetManager(): AssetManager {
   val context = LocalContext.current.applicationContext
-  return remember(context) { AssetManager(context) }
+  return remember(context) { AssetManager.getInstance(context) }
 }

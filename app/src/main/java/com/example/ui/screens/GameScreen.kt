@@ -69,7 +69,12 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -81,21 +86,30 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.R
+import com.example.game.AssetManager
 import com.example.game.BoosterType
 import com.example.game.GameOutcome
 import com.example.game.GameUiState
 import com.example.game.GameViewModel
+import com.example.game.TrackLoopShape
+import com.example.game.trackShapeForLevel
+import com.example.game.vehicleLengthForCapacity
 import com.example.ui.components.BoardUnlockedDialog
 import com.example.ui.components.BoosterPurchaseDialog
 import com.example.ui.components.CoinPill
 import com.example.ui.components.ConveyorTrackView
 import com.example.ui.components.HelpDialog
+import com.example.ui.components.LevelWinConfettiOverlay
 import com.example.ui.components.LoseLevelDialog
+import com.example.ui.components.MysteryTruckUnlockedDialog
 import com.example.ui.components.ParkingLotCanvas
 import com.example.ui.components.PauseDialog
 import com.example.ui.components.PlayfieldEffectsOverlay
 import com.example.ui.components.RefreshUnlockedDialog
+import com.example.ui.components.RemoveUnlockedDialog
 import com.example.ui.components.ShopDialog
 import com.example.ui.components.UnlockSlotDialog
 import com.example.ui.components.WaitingSlotsRow
@@ -117,10 +131,15 @@ fun GameScreen(
         viewModel.confirmBoardUnlockedAndStartNextLevel()
       uiState.showRefreshUnlockedPopup && uiState.levelNumber == 2 ->
         viewModel.confirmRefreshUnlockedAndStartNextLevel()
+      uiState.showMysteryTruckUnlockedPopup && uiState.levelNumber == 3 ->
+        viewModel.confirmMysteryTruckUnlockedAndStartNextLevel()
+      uiState.showRemoveUnlockedPopup && uiState.levelNumber == 4 ->
+        viewModel.confirmRemoveUnlockedAndStartNextLevel()
       uiState.showHelpDialog -> viewModel.toggleHelp(false)
       uiState.showMainShopDialog -> viewModel.toggleMainShop(false)
       uiState.activeBoosterShop != null -> viewModel.dismissBoosterShop()
       uiState.activeSlotUnlockIndex != null -> viewModel.dismissSlotUnlock()
+      uiState.isVipSelectionActive -> viewModel.cancelVipSelection()
       uiState.outcome == GameOutcome.PAUSED -> viewModel.resumeGame()
       uiState.outcome == GameOutcome.PLAYING -> viewModel.pauseGame()
       else -> onNavigateHome()
@@ -133,7 +152,8 @@ fun GameScreen(
       !uiState.showHelpDialog &&
       !uiState.showMainShopDialog &&
       uiState.activeBoosterShop == null &&
-      uiState.activeSlotUnlockIndex == null
+      uiState.activeSlotUnlockIndex == null &&
+      !uiState.isVipSelectionActive
   val isSpeedBoosted = isScreenHeld && canBoostSpeed
 
   LaunchedEffect(isSpeedBoosted) {
@@ -151,9 +171,43 @@ fun GameScreen(
     }
   }
 
-  DisposableEffect(Unit) {
+  val context = LocalContext.current.applicationContext
+  LaunchedEffect(uiState.levelNumber, uiState.isOrthographicLot, uiState.uprightMysteryGlyph, uiState.vehicles.isNotEmpty()) {
+    if (!uiState.isOrthographicLot || uiState.vehicles.isEmpty()) return@LaunchedEffect
+    val assets = AssetManager.getInstance(context)
+    val specs = buildList {
+      for (v in uiState.vehicles) {
+        add(AssetManager.OrthoSpriteSpec(v.color, v.lengthInCells, v.widthInCells, v.isMystery, uiState.uprightMysteryGlyph))
+        if (v.isMystery) {
+          add(AssetManager.OrthoSpriteSpec(v.color, v.lengthInCells, v.widthInCells, false, uiState.uprightMysteryGlyph))
+        }
+      }
+      for (t in uiState.tunnels) {
+        for (q in t.queue) {
+          add(AssetManager.OrthoSpriteSpec(q.color, vehicleLengthForCapacity(q.capacity), 0.84f, false))
+        }
+      }
+    }
+    withContext(Dispatchers.Default) {
+      assets.prewarmOrthoBusSprites(specs)
+    }
+  }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, viewModel) {
+    val observer =
+      LifecycleEventObserver { _, event ->
+        when (event) {
+          Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.pauseHelicopterAudio()
+          Lifecycle.Event.ON_RESUME -> viewModel.resumeHelicopterAudioIfActive()
+          else -> {}
+        }
+      }
+    lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
       viewModel.setSpeedBoosted(false)
+      viewModel.pauseHelicopterAudio()
     }
   }
 
@@ -181,21 +235,32 @@ fun GameScreen(
       modifier = Modifier.fillMaxSize(),
     )
 
-    // 2. Glossy navy road loop & entry arms (Level 1 = oval + animated dashes, Level 2+ = rounded-oval cutout)
-    val isLevel2Plus = uiState.levelNumber >= 2
+    // 2. Glossy navy road loop & entry arms (Level 1 = oval, Level 4 = heart loop, Level 5 = boot loop, Level 2/3/6+ = rounded-oval)
+    val trackShape = trackShapeForLevel(uiState.levelNumber)
+    val roadBoxHeightFraction =
+      when (trackShape) {
+        TrackLoopShape.LEVEL1_OVAL -> 0.319f
+        TrackLoopShape.LEVEL2_ROUNDED_OVAL -> 0.320f
+        TrackLoopShape.LEVEL4_HEART_LOOP -> 0.324f
+        TrackLoopShape.LEVEL5_BOOT_LOOP -> 0.324f
+      }
+    val roadDrawableId =
+      when (trackShape) {
+        TrackLoopShape.LEVEL1_OVAL -> R.drawable.game_oval_road_loop_v3
+        TrackLoopShape.LEVEL2_ROUNDED_OVAL -> R.drawable.game_rounded_road_loop_level2
+        TrackLoopShape.LEVEL4_HEART_LOOP -> R.drawable.game_road_loop_level4
+        TrackLoopShape.LEVEL5_BOOT_LOOP -> R.drawable.game_road_loop_level5
+      }
     Box(
       modifier =
         Modifier
           .align(Alignment.TopCenter)
           .fillMaxWidth()
-          .height(screenH * (if (isLevel2Plus) 0.320f else 0.319f))
+          .height(screenH * roadBoxHeightFraction)
           .clipToBounds(),
     ) {
       Image(
-        painter =
-          painterResource(
-            id = if (isLevel2Plus) R.drawable.game_rounded_road_loop_level2 else R.drawable.game_oval_road_loop_v3
-          ),
+        painter = painterResource(id = roadDrawableId),
         contentDescription = null,
         contentScale = ContentScale.FillBounds,
         modifier = Modifier.fillMaxSize(),
@@ -203,7 +268,7 @@ fun GameScreen(
       AnimatedRoadBeltDashes(
         isPlaying = uiState.outcome == GameOutcome.PLAYING,
         isSpeedBoosted = isSpeedBoosted,
-        isLevel2Plus = isLevel2Plus,
+        trackShape = trackShape,
         modifier = Modifier.fillMaxSize(),
       )
     }
@@ -219,9 +284,7 @@ fun GameScreen(
       passengerHeadScale = uiState.passengerHeadScale,
       passengerWidthScale = uiState.passengerWidthScale,
       passengerHeightScale = uiState.passengerHeightScale,
-      trackShape =
-        if (isLevel2Plus) com.example.game.TrackLoopShape.LEVEL2_ROUNDED_OVAL
-        else com.example.game.TrackLoopShape.LEVEL1_OVAL,
+      trackShape = trackShape,
       modifier = Modifier.fillMaxSize(),
     )
 
@@ -230,6 +293,7 @@ fun GameScreen(
       slots = uiState.slots,
       vehicles = uiState.vehicles,
       jumpingPassengers = uiState.jumpingPassengers,
+      isVipSelectionActive = uiState.isVipSelectionActive,
       onSlotTap = { slotIdx -> viewModel.onSlotTapped(slotIdx) },
       modifier = Modifier.fillMaxSize(),
     )
@@ -242,6 +306,8 @@ fun GameScreen(
       tutorialVehicleId = uiState.tutorialVehicleId,
       onLotTap = { gx, gy -> viewModel.onLotTap(gx, gy) },
       isOrthographicLot = uiState.isOrthographicLot,
+      isVipSelectionActive = uiState.isVipSelectionActive,
+      uprightMysteryGlyph = uiState.uprightMysteryGlyph,
       modifier =
         Modifier
           .align(Alignment.TopCenter)
@@ -259,6 +325,8 @@ fun GameScreen(
       floatingTexts = uiState.floatingTexts,
       totalSlots = uiState.slots.size,
       isOrthographicLot = uiState.isOrthographicLot,
+      vipHelicopter = uiState.vipHelicopter,
+      uprightMysteryGlyph = uiState.uprightMysteryGlyph,
       modifier = Modifier.fillMaxSize(),
     )
 
@@ -369,7 +437,11 @@ fun GameScreen(
             .align(Alignment.TopEnd)
             .padding(top = (sideRowTop - (48.dp - pauseVisualH) * 0.5f).coerceAtLeast(0.dp))
             .size(48.dp)
-            .clickable { viewModel.pauseGame() }
+            .clickable(
+              interactionSource = remember { MutableInteractionSource() },
+              indication = null,
+              onClick = { viewModel.pauseGame() },
+            )
             .testTag("pause_button"),
         contentAlignment = Alignment.CenterEnd,
       ) {
@@ -422,11 +494,58 @@ fun GameScreen(
         )
       }
 
-      LockedBoosterButton(
-        drawableRes = R.drawable.btn_booster_lock_lv5,
-        contentDescription = "Locked until Level 5",
-        testTag = "booster_vip_locked",
-      )
+      if (uiState.levelNumber >= 5) {
+        UnlockedVipBoosterButton(
+          ownedCount = uiState.vipBoosters,
+          showTutorialHand = uiState.showVipBoosterHand,
+          isSelected = uiState.isVipSelectionActive,
+          onClick = { viewModel.onBoosterTapped(BoosterType.VIP_SLOT) },
+        )
+      } else {
+        LockedBoosterButton(
+          drawableRes = R.drawable.btn_booster_lock_lv5,
+          contentDescription = "Locked until Level 5",
+          testTag = "booster_vip_locked",
+        )
+      }
+    }
+
+    val bannerMessage =
+      when {
+        uiState.isVipSelectionActive -> "Tap any bus for VIP Helicopter!"
+        else -> uiState.statusBannerText
+      }
+    AnimatedVisibility(
+      visible = bannerMessage != null && uiState.outcome == GameOutcome.PLAYING,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier =
+        Modifier
+          .align(Alignment.BottomCenter)
+          .windowInsetsPadding(WindowInsets.navigationBars)
+          .padding(bottom = 84.dp),
+    ) {
+      Box(
+        modifier =
+          Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xE614224A))
+            .border(2.dp, GoldCoin, RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 7.dp)
+            .testTag("game_status_banner"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Text(
+          text = bannerMessage.orEmpty(),
+          style =
+            MaterialTheme.typography.labelLarge.copy(
+              fontFamily = FredokaFontFamily,
+              fontSize = 13.sp,
+              fontWeight = FontWeight.Bold,
+            ),
+          color = Color.White,
+        )
+      }
     }
 
     // 8. Pause / Settings full-screen dark dim overlay + glossy Settings card
@@ -463,7 +582,12 @@ fun GameScreen(
 
     // 9. Win / Level Complete full-screen dark dim overlay + glossy reward panel
     AnimatedVisibility(
-      visible = uiState.outcome == GameOutcome.WON && !uiState.showBoardUnlockedPopup && !uiState.showRefreshUnlockedPopup,
+      visible =
+        uiState.outcome == GameOutcome.WON &&
+          !uiState.showBoardUnlockedPopup &&
+          !uiState.showRefreshUnlockedPopup &&
+          !uiState.showMysteryTruckUnlockedPopup &&
+          !uiState.showRemoveUnlockedPopup,
       enter = fadeIn(),
       exit = fadeOut(),
       modifier = Modifier.fillMaxSize(),
@@ -500,15 +624,53 @@ fun GameScreen(
         onConfirmOk = { viewModel.confirmRefreshUnlockedAndStartNextLevel() },
       )
     }
+
+    // 11b. Level 3 -> Level 4 "Mystery Truck UNLOCKED!" card
+    AnimatedVisibility(
+      visible = uiState.showMysteryTruckUnlockedPopup && uiState.levelNumber == 3,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      MysteryTruckUnlockedDialog(
+        onDismiss = { viewModel.confirmMysteryTruckUnlockedAndStartNextLevel() },
+      )
+    }
+
+    // 11c. Level 4 -> Level 5 "Remove UNLOCKED!" card (bottom OK button space left open)
+    AnimatedVisibility(
+      visible = uiState.showRemoveUnlockedPopup && uiState.levelNumber == 4,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      RemoveUnlockedDialog(
+        onDismiss = { viewModel.confirmRemoveUnlockedAndStartNextLevel() },
+      )
+    }
+
+    // 12. Full-screen confetti burst above game & win popup (strictly touch-transparent)
+    LevelWinConfettiOverlay(
+      visible =
+        uiState.outcome == GameOutcome.WON &&
+          !uiState.showBoardUnlockedPopup &&
+          !uiState.showRefreshUnlockedPopup &&
+          !uiState.showMysteryTruckUnlockedPopup &&
+          !uiState.showRemoveUnlockedPopup,
+      celebrationKey = uiState.levelNumber,
+      modifier = Modifier.fillMaxSize(),
+    )
   }
 
   // Modal Dialogs
   if (uiState.outcome == GameOutcome.LOST) {
     LoseLevelDialog(
+      levelNumber = uiState.levelNumber,
       coins = uiState.coins,
       notice = uiState.shopNotice,
       onRetry = { viewModel.restartLevel() },
       onRevive = { viewModel.reviveOnLose() },
+      onReviveFree = { viewModel.reviveFreeOnLose() },
       onHome = onNavigateHome,
     )
   }
@@ -711,7 +873,7 @@ private fun UnlockedRefreshBoosterButton(
       label = "refresh_hand_bob",
     )
 
-  BoxWithConstraints(
+  Box(
     modifier =
       Modifier
         .size(60.dp)
@@ -721,60 +883,54 @@ private fun UnlockedRefreshBoosterButton(
     contentAlignment = Alignment.Center,
   ) {
     Image(
-      painter = painterResource(id = R.drawable.btn_booster_refresh_trio),
+      painter = painterResource(id = R.drawable.btn_booster_refresh_icon),
       contentDescription = "Refresh Positions",
       contentScale = ContentScale.Fit,
-      modifier = Modifier.fillMaxSize(),
+      modifier = Modifier.size(55.dp),
     )
 
-    // btn_booster_refresh_trio already contains the glossy red '+' badge at bottom-right;
-    // when ownedCount >= 1, cover that slot cleanly with the green count badge.
-    if (ownedCount > 0) {
-      val drawableAspect = 692f / 670f
-      val drawW = maxWidth
-      val drawH = drawW / drawableAspect
-      val topOffset = (maxHeight - drawH) * 0.5f
-      val badgeSize = drawW * 0.34f
-      val badgeX = drawW * 0.812f - badgeSize * 0.5f
-      val badgeY = topOffset + drawH * 0.790f - badgeSize * 0.5f
-
-      Box(
-        modifier = Modifier.align(Alignment.TopStart).offset(x = badgeX, y = badgeY).size(badgeSize),
-        contentAlignment = Alignment.Center,
-      ) {
-        if (ownedCount == 1) {
-          Image(
-            painter = painterResource(id = R.drawable.badge_booster_green_1),
-            contentDescription = "1 available",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
+    // Green count badge (2nd button from pair) with chunky outlined count text (1st button style)
+    // when owned >= 1, or the glossy red '+' badge when count is 0.
+    Box(
+      modifier = Modifier.align(Alignment.BottomEnd).size(22.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (ownedCount >= 1) {
+        Image(
+          painter = painterResource(id = R.drawable.badge_booster_green_empty_custom),
+          contentDescription = "$ownedCount available",
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize(),
+        )
+        val countStyle =
+          MaterialTheme.typography.labelLarge.copy(
+            fontFamily = LilitaOneFontFamily,
+            fontSize = if (ownedCount >= 10) 11.sp else 14.sp,
+            fontWeight = FontWeight.Normal,
           )
-        } else {
-          Image(
-            painter = painterResource(id = R.drawable.badge_booster_green_empty),
-            contentDescription = "$ownedCount available",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
-          )
-          val countStyle =
-            MaterialTheme.typography.labelLarge.copy(
-              fontFamily = FredokaFontFamily,
-              fontSize = if (ownedCount >= 10) 9.sp else 12.sp,
-              fontWeight = FontWeight.ExtraBold,
-            )
-          Text(
-            text = ownedCount.toString(),
-            style = countStyle.copy(drawStyle = Stroke(width = 4f, join = StrokeJoin.Round)),
-            color = Color(0xFF0D3E00),
-            maxLines = 1,
-          )
-          Text(
-            text = ownedCount.toString(),
-            style = countStyle,
-            color = Color.White,
-            maxLines = 1,
-          )
-        }
+        Text(
+          text = ownedCount.toString(),
+          style = countStyle.copy(drawStyle = Stroke(width = 5.0f, join = StrokeJoin.Round)),
+          color = Color(0xFF0A3B00),
+          maxLines = 1,
+          softWrap = false,
+          modifier = Modifier.offset(y = (-0.5).dp),
+        )
+        Text(
+          text = ownedCount.toString(),
+          style = countStyle,
+          color = Color.White,
+          maxLines = 1,
+          softWrap = false,
+          modifier = Modifier.offset(y = (-0.5).dp),
+        )
+      } else {
+        Image(
+          painter = painterResource(id = R.drawable.badge_booster_red_plus_custom),
+          contentDescription = "Get more Refresh boosters",
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize(),
+        )
       }
     }
 
@@ -785,6 +941,140 @@ private fun UnlockedRefreshBoosterButton(
           Modifier
             .fillMaxSize()
             .testTag("booster_refresh_tutorial_hand"),
+      ) {
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        drawCircle(
+          color = GoldCoin.copy(alpha = 0.85f - 0.42f * handBob),
+          radius = size.minDimension * (0.48f + 0.10f * handBob),
+          center = center,
+          style = Stroke(width = 3.5.dp.toPx()),
+        )
+
+        val handW = 44.dp.toPx()
+        val handH = handW * (handBitmap.height.toFloat() / handBitmap.width.toFloat())
+        val hoverOffsetX = (10f - 8f * handBob).dp.toPx()
+        val hoverOffsetY = (-6f + 8f * handBob).dp.toPx()
+        val tapScale = 1.06f - 0.14f * handBob
+        val tapTilt = 4f - 7f * handBob
+        val tipX = center.x + hoverOffsetX
+        val tipY = center.y + hoverOffsetY
+
+        withTransform({
+          translate(left = tipX, top = tipY)
+          rotate(degrees = tapTilt, pivot = Offset.Zero)
+          scale(scaleX = tapScale, scaleY = tapScale, pivot = Offset.Zero)
+        }) {
+          drawImage(
+            image = handBitmap,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(handBitmap.width, handBitmap.height),
+            dstOffset = IntOffset(-(handW * 0.10f).roundToInt(), -(handH * 0.10f).roundToInt()),
+            dstSize = IntSize(handW.roundToInt(), handH.roundToInt()),
+            filterQuality = FilterQuality.High,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun UnlockedVipBoosterButton(
+  ownedCount: Int,
+  showTutorialHand: Boolean,
+  isSelected: Boolean = false,
+  onClick: () -> Unit,
+) {
+  val interaction = remember { MutableInteractionSource() }
+  val pressed by interaction.collectIsPressedAsState()
+  val pressScale by animateFloatAsState(if (pressed) 0.92f else if (isSelected) 1.08f else 1f, spring(), label = "vip_btn_scale")
+  val handBitmap = ImageBitmap.imageResource(id = R.drawable.ic_tutorial_hand)
+  val handPulseTransition = rememberInfiniteTransition(label = "vip_hand_pulse")
+  val handBob by
+    handPulseTransition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(tween(460), RepeatMode.Reverse),
+      label = "vip_hand_bob",
+    )
+
+  Box(
+    modifier =
+      Modifier
+        .size(60.dp)
+        .scale(pressScale)
+        .then(
+          if (isSelected) {
+            Modifier.border(2.5.dp, GoldCoin, RoundedCornerShape(16.dp))
+          } else {
+            Modifier
+          }
+        )
+        .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+        .testTag("booster_vip_button"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Image(
+      painter = painterResource(id = R.drawable.btn_booster_vip_icon),
+      contentDescription = "VIP Helicopter",
+      contentScale = ContentScale.Fit,
+      modifier = Modifier.size(55.dp),
+    )
+
+    Box(
+      modifier = Modifier.align(Alignment.BottomEnd).size(22.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (ownedCount >= 1) {
+        Image(
+          painter = painterResource(id = R.drawable.badge_booster_green_empty_custom),
+          contentDescription = "$ownedCount available",
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize(),
+        )
+        val strokePx = with(LocalDensity.current) { 2.5.dp.toPx() }
+        val countStyle =
+          MaterialTheme.typography.labelLarge.copy(
+            fontFamily = LilitaOneFontFamily,
+            fontSize = if (ownedCount >= 10) 11.5.sp else 15.5.sp,
+            fontWeight = FontWeight.Normal,
+          )
+        Text(
+          text = ownedCount.toString(),
+          style =
+            countStyle.copy(
+              drawStyle = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            ),
+          color = Color(0xFF014A01),
+          maxLines = 1,
+          softWrap = false,
+          modifier = Modifier.offset(y = (-0.5).dp),
+        )
+        Text(
+          text = ownedCount.toString(),
+          style = countStyle,
+          color = Color.White,
+          maxLines = 1,
+          softWrap = false,
+          modifier = Modifier.offset(y = (-0.5).dp),
+        )
+      } else {
+        Image(
+          painter = painterResource(id = R.drawable.badge_booster_red_plus_custom),
+          contentDescription = "Get more VIP boosters",
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
+    }
+
+    // Pulsing tutorial hand pointer shown after clicking OK on "Remove UNLOCKED!"
+    if (showTutorialHand) {
+      Canvas(
+        modifier =
+          Modifier
+            .fillMaxSize()
+            .testTag("booster_vip_tutorial_hand"),
       ) {
         val center = Offset(size.width * 0.5f, size.height * 0.5f)
         drawCircle(
@@ -861,7 +1151,11 @@ private fun ImageBoosterButton(
     modifier =
       Modifier
         .size(76.dp)
-        .clickable(onClick = onClick)
+        .clickable(
+          interactionSource = remember { MutableInteractionSource() },
+          indication = null,
+          onClick = onClick,
+        )
         .testTag(testTag),
     contentAlignment = Alignment.Center,
   ) {
@@ -927,7 +1221,7 @@ private fun ImageBoosterButton(
 private fun AnimatedRoadBeltDashes(
   isPlaying: Boolean,
   isSpeedBoosted: Boolean,
-  isLevel2Plus: Boolean,
+  trackShape: TrackLoopShape,
   modifier: Modifier = Modifier,
 ) {
   var beltOffsetDp by remember { mutableFloatStateOf(0f) }
@@ -982,6 +1276,57 @@ private fun AnimatedRoadBeltDashes(
       0.2470f to (0.2645f / 0.320f),
     )
   }
+  // Level 4 heart/M-shaped center ring normalized to the 0.324f top road box (CLOCKWISE)
+  val level4RingCtrlNorm = remember {
+    listOf(
+      0.2785f to 0.7000f,
+      0.2980f to 0.5950f,
+      0.3600f to 0.5270f,
+      0.4250f to 0.5650f,
+      0.5000f to 0.6034f,
+      0.5750f to 0.5650f,
+      0.6400f to 0.5270f,
+      0.7020f to 0.5950f,
+      0.7215f to 0.7000f,
+      0.7050f to 0.8050f,
+      0.6450f to 0.8760f,
+      0.5750f to 0.9000f,
+      0.5000f to 0.9025f,
+      0.4250f to 0.9000f,
+      0.3550f to 0.8760f,
+      0.2950f to 0.8050f,
+    )
+  }
+
+  // Level 5 asymmetric boot-shaped center ring normalized to the 0.324f top road box (CLOCKWISE)
+  val level5RingCtrlNorm = remember {
+    listOf(
+      0.2555f to 0.5208f,
+      0.2632f to 0.4448f,
+      0.3095f to 0.3920f,
+      0.3743f to 0.3754f,
+      0.4409f to 0.3735f,
+      0.5071f to 0.3852f,
+      0.5610f to 0.4319f,
+      0.5688f to 0.5025f,
+      0.5754f to 0.5753f,
+      0.6153f to 0.6333f,
+      0.6789f to 0.6669f,
+      0.7350f to 0.7094f,
+      0.7542f to 0.7812f,
+      0.7340f to 0.8509f,
+      0.6769f to 0.8864f,
+      0.6112f to 0.8947f,
+      0.5431f to 0.8975f,
+      0.4754f to 0.8981f,
+      0.4070f to 0.8980f,
+      0.3400f to 0.8914f,
+      0.2755f to 0.8400f,
+      0.2559f to 0.7478f,
+      0.2552f to 0.6739f,
+      0.2555f to 0.5976f,
+    )
+  }
 
   val pathCache = remember { RoadDashPathCache() }
 
@@ -990,33 +1335,36 @@ private fun AnimatedRoadBeltDashes(
     val h = size.height
     if (w <= 1f || h <= 1f) return@Canvas
 
-    if (pathCache.width != w || pathCache.height != h || pathCache.isLevel2Plus != isLevel2Plus) {
+    if (pathCache.width != w || pathCache.height != h || pathCache.trackShape != trackShape) {
       val ring =
-        if (isLevel2Plus) {
-          buildClosedRoadRingDashPath(level2RingCtrlNorm, w, h)
-        } else {
-          val cx = 0.500f * w
-          val cy = 0.6404f * h
-          val rx = 0.2330f * w
-          val ry = 0.2418f * h
-          Path().apply {
-            val steps = 144
-            for (i in 0 until steps) {
-              val theta = (2.0 * PI * i) / steps
-              val px = cx + rx * cos(theta).toFloat()
-              val py = cy + ry * sin(theta).toFloat()
-              if (i == 0) moveTo(px, py) else lineTo(px, py)
+        when (trackShape) {
+          TrackLoopShape.LEVEL5_BOOT_LOOP -> buildClosedRoadRingDashPath(level5RingCtrlNorm, w, h)
+          TrackLoopShape.LEVEL4_HEART_LOOP -> buildClosedRoadRingDashPath(level4RingCtrlNorm, w, h)
+          TrackLoopShape.LEVEL2_ROUNDED_OVAL -> buildClosedRoadRingDashPath(level2RingCtrlNorm, w, h)
+          TrackLoopShape.LEVEL1_OVAL -> {
+            val cx = 0.500f * w
+            val cy = 0.6404f * h
+            val rx = 0.2330f * w
+            val ry = 0.2418f * h
+            Path().apply {
+              val steps = 144
+              for (i in 0 until steps) {
+                val theta = (2.0 * PI * i) / steps
+                val px = cx + rx * cos(theta).toFloat()
+                val py = cy + ry * sin(theta).toFloat()
+                if (i == 0) moveTo(px, py) else lineTo(px, py)
+              }
+              close()
             }
-            close()
           }
         }
       val ringMeasure = PathMeasure().apply { setPath(ring, true) }
       pathCache.width = w
       pathCache.height = h
-      pathCache.isLevel2Plus = isLevel2Plus
+      pathCache.trackShape = trackShape
       pathCache.ringPath = ring
       pathCache.ringLenPx = ringMeasure.length
-      if (!isLevel2Plus) {
+      if (trackShape == TrackLoopShape.LEVEL1_OVAL) {
         pathCache.leftArmPath = buildRoadArmDashPath(leftCtrlNorm, w, h)
         pathCache.rightArmPath = buildRoadArmDashPath(rightCtrlNorm, w, h)
       }
@@ -1032,7 +1380,7 @@ private fun AnimatedRoadBeltDashes(
     val gapPx = (exactPeriodPx - dashPx).coerceAtLeast(1f)
     val phasePx = -(beltOffsetDp.dp.toPx() % exactPeriodPx)
 
-    val strokeWidthPx = (if (isLevel2Plus) 3.0f else 2.8f).dp.toPx()
+    val strokeWidthPx = (if (trackShape != TrackLoopShape.LEVEL1_OVAL) 3.0f else 2.8f).dp.toPx()
     val dashIntervals = floatArrayOf(dashPx, gapPx)
     val ringDashStroke =
       Stroke(
@@ -1042,39 +1390,68 @@ private fun AnimatedRoadBeltDashes(
         pathEffect = PathEffect.dashPathEffect(dashIntervals, phasePx),
       )
 
-    if (isLevel2Plus) {
-      // Mask out the static dashes baked into the Level 2 center oval so only the rotating dashes show
-      val asphaltCoverBrush =
-        Brush.verticalGradient(
-          colors = listOf(Color(0xFF374768), Color(0xFF334263), Color(0xFF2F3D5E)),
-          startY = h * 0.56f,
-          endY = h * 0.90f,
+    when (trackShape) {
+      TrackLoopShape.LEVEL5_BOOT_LOOP -> {
+        // Mask out static dashes baked into game_road_loop_level5 center loop so only clockwise animated dashes show
+        drawPath(
+          path = pathCache.ringPath,
+          color = Color(0xFF434E6A),
+          style = Stroke(width = 7.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
-      drawPath(
-        path = pathCache.ringPath,
-        brush = asphaltCoverBrush,
-        style = Stroke(width = 7.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-      )
-      drawPath(
-        path = pathCache.ringPath,
-        color = Color(0xFF7E8BB3).copy(alpha = 0.94f),
-        style = ringDashStroke,
-      )
-    } else {
-      val staticArmDashStroke =
-        Stroke(
-          width = strokeWidthPx,
-          cap = StrokeCap.Round,
-          join = StrokeJoin.Round,
-          pathEffect = PathEffect.dashPathEffect(dashIntervals, 0f),
+        drawPath(
+          path = pathCache.ringPath,
+          color = Color(0xFFD8E0F2).copy(alpha = 0.88f),
+          style = ringDashStroke,
         )
-      val dashColor = Color(0xFF7D85B2).copy(alpha = 0.92f)
+      }
+      TrackLoopShape.LEVEL4_HEART_LOOP -> {
+        // Mask out static dashes baked into game_road_loop_level4 center loop so only clockwise animated dashes show
+        drawPath(
+          path = pathCache.ringPath,
+          color = Color(0xFF474F63),
+          style = Stroke(width = 7.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawPath(
+          path = pathCache.ringPath,
+          color = Color(0xFFD8E0F2).copy(alpha = 0.88f),
+          style = ringDashStroke,
+        )
+      }
+      TrackLoopShape.LEVEL2_ROUNDED_OVAL -> {
+        // Mask out the static dashes baked into the Level 2 center oval so only the rotating dashes show
+        val asphaltCoverBrush =
+          Brush.verticalGradient(
+            colors = listOf(Color(0xFF374768), Color(0xFF334263), Color(0xFF2F3D5E)),
+            startY = h * 0.56f,
+            endY = h * 0.90f,
+          )
+        drawPath(
+          path = pathCache.ringPath,
+          brush = asphaltCoverBrush,
+          style = Stroke(width = 7.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawPath(
+          path = pathCache.ringPath,
+          color = Color(0xFF7E8BB3).copy(alpha = 0.94f),
+          style = ringDashStroke,
+        )
+      }
+      TrackLoopShape.LEVEL1_OVAL -> {
+        val staticArmDashStroke =
+          Stroke(
+            width = strokeWidthPx,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+            pathEffect = PathEffect.dashPathEffect(dashIntervals, 0f),
+          )
+        val dashColor = Color(0xFF7D85B2).copy(alpha = 0.92f)
 
-      // Clockwise rotating center oval dashes only
-      drawPath(path = pathCache.ringPath, color = dashColor, style = ringDashStroke)
-      // Left and right feeder arm dashes remain stationary
-      drawPath(path = pathCache.leftArmPath, color = dashColor, style = staticArmDashStroke)
-      drawPath(path = pathCache.rightArmPath, color = dashColor, style = staticArmDashStroke)
+        // Clockwise rotating center oval dashes only
+        drawPath(path = pathCache.ringPath, color = dashColor, style = ringDashStroke)
+        // Left and right feeder arm dashes remain stationary
+        drawPath(path = pathCache.leftArmPath, color = dashColor, style = staticArmDashStroke)
+        drawPath(path = pathCache.rightArmPath, color = dashColor, style = staticArmDashStroke)
+      }
     }
   }
 }
@@ -1082,7 +1459,7 @@ private fun AnimatedRoadBeltDashes(
 private class RoadDashPathCache {
   var width: Float = -1f
   var height: Float = -1f
-  var isLevel2Plus: Boolean = false
+  var trackShape: TrackLoopShape? = null
   var ringLenPx: Float = 0f
   var ringPath: Path = Path()
   var leftArmPath: Path = Path()

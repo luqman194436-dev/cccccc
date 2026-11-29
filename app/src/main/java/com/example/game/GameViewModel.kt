@@ -12,6 +12,7 @@ import com.example.ui.theme.PlayGreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -33,8 +34,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
 
   private var nextEntityId = 1
+  private var nextExitOrder = 1
   private var conveyorSpeedDpPerSec = 40f
   private val perBusBoardingCooldown = mutableMapOf<Int, Float>()
+  private val activeBoardStreams = mutableListOf<ActiveBoardStream>()
   private var comboCounter = 0
   private var comboResetTimer = 0f
   private var loseGraceTimer = 0f
@@ -43,6 +46,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   private var armFeedLatched = false
   private var armFeedPreferRight = false
   private var laneGeometry = LaneGeometry(411f, 915f)
+
+  private data class ActiveBoardStream(
+    val targetVehicleId: Int,
+    val targetSlotIndex: Int,
+    val color: VehicleColor,
+    var remainingToLaunch: Int,
+    var cooldownSec: Float = 0f,
+    val centerRingOnly: Boolean = false,
+  )
 
   init {
     LevelRepository.init(application)
@@ -67,9 +79,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             passengerHeightScale = p.passengerHeightScale,
           )
         }
-        val targetShape =
-          if (_uiState.value.levelNumber >= 2) TrackLoopShape.LEVEL2_ROUNDED_OVAL
-          else TrackLoopShape.LEVEL1_OVAL
+        val targetShape = trackShapeForLevel(_uiState.value.levelNumber)
         if (kotlin.math.abs(laneGeometry.passengerSizeScale - p.passengerSizeScale) > 0.001f ||
           laneGeometry.trackShape != targetShape
         ) {
@@ -87,9 +97,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
   fun updateLaneViewport(widthDp: Float, heightDp: Float) {
     if (widthDp < 100f || heightDp < 100f) return
-    val targetShape =
-      if (_uiState.value.levelNumber >= 2) TrackLoopShape.LEVEL2_ROUNDED_OVAL
-      else TrackLoopShape.LEVEL1_OVAL
+    val targetShape = trackShapeForLevel(_uiState.value.levelNumber)
     if (kotlin.math.abs(laneGeometry.widthDp - widthDp) < 4f &&
       kotlin.math.abs(laneGeometry.heightDp - heightDp) < 4f &&
       laneGeometry.trackShape == targetShape
@@ -149,9 +157,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
   fun startLevel(levelNumber: Int = _progress.value.currentLevel) {
     val levelDef = LevelRepository.getLevel(levelNumber)
-    val targetShape =
-      if (levelDef.levelNumber >= 2) TrackLoopShape.LEVEL2_ROUNDED_OVAL
-      else TrackLoopShape.LEVEL1_OVAL
+    val targetShape = trackShapeForLevel(levelDef.levelNumber)
     laneGeometry =
       LaneGeometry(
         widthDp = laneGeometry.widthDp,
@@ -160,8 +166,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         trackShape = targetShape,
       )
     nextEntityId = 1
+    nextExitOrder = 1
     conveyorSpeedDpPerSec = levelDef.conveyorSpeedDpPerSec
     perBusBoardingCooldown.clear()
+    activeBoardStreams.clear()
+    soundEngine.stopHelicopterSound()
     comboCounter = 0
     comboResetTimer = 0f
     loseGraceTimer = 0f
@@ -180,6 +189,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
           x = spec.x,
           y = spec.y,
           stage = VehicleStage.IN_LOT,
+          customAngleDeg = spec.customAngleDeg,
+          isMystery = spec.isMystery,
+          lengthOverrideCells = spec.lengthOverrideCells,
+          widthOverrideCells = spec.widthOverrideCells,
         )
       }
     val tunnels =
@@ -222,6 +235,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         gridCols = levelDef.gridCols,
         gridRows = levelDef.gridRows,
         isOrthographicLot = levelDef.isOrthographicLot,
+        uprightMysteryGlyph = levelDef.uprightMysteryGlyph,
         vehicles = vehicles,
         tunnels = tunnels,
         slots = slots,
@@ -247,8 +261,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         showLaneDebug = prev.showLaneDebug,
         showBoardUnlockedPopup = false,
         showRefreshUnlockedPopup = false,
+        showMysteryTruckUnlockedPopup = false,
+        showRemoveUnlockedPopup = false,
         showBoardBoosterHand = false,
         showRefreshBoosterHand = false,
+        showVipBoosterHand = false,
+        isVipSelectionActive = false,
+        vipHelicopter = null,
       )
     }
   }
@@ -421,18 +440,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         VehicleStage.DRIVING_TO_SLOT -> {
-          val p = (v.animProgress + dt * 1.32f).coerceAtMost(1f)
-          v =
-            if (p >= 1f) {
-              v.copy(
-                animProgress = 1f,
-                stage = VehicleStage.PARKED,
-                bounceTimer = 0.24f,
-                roofOpenProgress = 0f,
-              )
-            } else {
-              v.copy(animProgress = p, roofOpenProgress = 0f)
-            }
+          // Handled in orderly multi-bus pass below to enforce speed consistency and non-overlapping headway.
+          v = v.copy(roofOpenProgress = 0f)
         }
 
         VehicleStage.PARKED -> {
@@ -446,7 +455,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
           val p = (v.animProgress + dt / 0.78f).coerceAtMost(1f)
           val sIdx = v.slotIndex
           if (sIdx in slots.indices && slots[sIdx].occupantVehicleId == v.id) {
-            slots[sIdx] = slots[sIdx].copy(occupantVehicleId = null)
+            val s = slots[sIdx]
+            slots[sIdx] =
+              if (s.kind == SlotKind.VIP) s.copy(unlocked = false, occupantVehicleId = null)
+              else s.copy(occupantVehicleId = null)
           }
           v = v.copy(animProgress = p, roofOpenProgress = 1f)
           if (p >= 1f) {
@@ -491,7 +503,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             val posEase = p2 * p2 * (3f - 2f * p2)
             val nx = v.shuffleMidX + (v.targetX - v.shuffleMidX) * posEase
             val ny = v.shuffleMidY + (v.targetY - v.shuffleMidY) * posEase
-            val targetAngle = v.direction.angleDeg
+            val targetAngle = v.effectiveAngleDeg
             val delta = (((targetAngle - v.shuffleMidAngleDeg) % 360f) + 540f) % 360f - 180f
             val nAngle = v.shuffleMidAngleDeg + delta * posEase
             val lift = cos(p2 * PI * 0.5).toFloat() * 0.44f
@@ -513,6 +525,257 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
     if (vehiclesToRemove.isNotEmpty()) {
       vehicles.removeAll { it.id in vehiclesToRemove }
+    }
+
+    // 1b. Orderly, non-overlapping progress update for DRIVING_TO_SLOT vehicles
+    val drivingIndices =
+      vehicles.indices
+        .filter { vehicles[it].stage == VehicleStage.DRIVING_TO_SLOT && vehicles[it].slotIndex >= 0 }
+        .sortedWith(compareBy<Int> { vehicles[it].exitOrder }.thenBy { vehicles[it].id })
+
+    if (drivingIndices.isNotEmpty()) {
+      val viewW = laneGeometry.widthDp.coerceAtLeast(360f)
+      val viewH = laneGeometry.heightDp.coerceAtLeast(720f)
+      val pathsById = HashMap<Int, ExitPathData>(drivingIndices.size)
+      val updatedSamples = HashMap<Int, ExitPathSample>(drivingIndices.size)
+      for (idx in drivingIndices) {
+        val dv = vehicles[idx]
+        val path =
+          buildBusExitPath(
+            canvasW = viewW,
+            canvasH = viewH,
+            density = 1f,
+            gridCols = state.gridCols,
+            gridRows = state.gridRows,
+            isOrthographicLot = state.isOrthographicLot,
+            vehicle = dv,
+          )
+        pathsById[dv.id] = path
+        updatedSamples[dv.id] = path.sampleAtFraction(exitEase(dv.animProgress))
+      }
+
+      for (idx in drivingIndices) {
+        var dv = vehicles[idx]
+        val path = pathsById[dv.id] ?: continue
+        val duration = (path.totalLenPx / 410f).coerceIn(0.45f, 1.45f)
+        val rawStep = dt / duration
+        val p0 = dv.animProgress.coerceIn(0f, 1f)
+        val pWant = (p0 + rawStep).coerceAtMost(1f)
+        val curDist = exitEase(p0) * path.totalLenPx
+        var maxDistAllowed = exitEase(pWant) * path.totalLenPx
+        var speedFactor = 1f
+
+        val curSample = updatedSamples[dv.id] ?: path.sampleAtFraction(exitEase(p0))
+        val curRad = curSample.angleDeg * (PI / 180.0)
+        val curFwdX = cos(curRad).toFloat()
+        val curFwdY = sin(curRad).toFloat()
+
+        for (otherIdx in drivingIndices) {
+          if (otherIdx == idx) continue
+          val other = vehicles[otherIdx]
+          if (other.stage != VehicleStage.DRIVING_TO_SLOT) continue
+          val otherPath = pathsById[other.id] ?: continue
+          val otherSample = updatedSamples[other.id] ?: continue
+          val isEarlier =
+            other.exitOrder < dv.exitOrder ||
+              (other.exitOrder == dv.exitOrder && other.id < dv.id)
+          if (!isEarlier) continue
+
+          if ((path.usesLeftRoad && otherPath.usesLeftRoad) ||
+            (path.usesRightRoad && otherPath.usesRightRoad)
+          ) {
+            val otherPassedMerge = otherSample.pos.y <= path.exitPtY - other.lengthInCells * path.cellPx * 0.6f
+            val otherNearTop = otherSample.pos.y <= path.entryLaneY + path.cellPx * 0.8f
+            if (!otherPassedMerge && !otherNearTop) {
+              val holdDist = path.sideRoadMergeDistPx.coerceAtLeast(curDist)
+              val distToHold = holdDist - curDist
+              if (distToHold <= 22f) {
+                val slow = (distToHold / 22f).coerceIn(0f, 1f)
+                speedFactor = minOf(speedFactor, slow)
+              }
+              maxDistAllowed = minOf(maxDistAllowed, holdDist)
+            }
+          }
+
+          val dxToOther = otherSample.pos.x - curSample.pos.x
+          val dyToOther = otherSample.pos.y - curSample.pos.y
+          val aheadProj = dxToOther * curFwdX + dyToOther * curFwdY
+          val otherIsAhead = aheadProj > dv.lengthInCells * path.cellPx * 0.14f
+
+          val candSample = path.sampleAtDist(maxDistAllowed)
+          val candGap =
+            busCapsuleSurfaceGap(
+              posA = candSample.pos,
+              angleDegA = candSample.angleDeg,
+              lenCellsA = dv.lengthInCells,
+              widCellsA = dv.widthInCells,
+              posB = otherSample.pos,
+              angleDegB = otherSample.angleDeg,
+              lenCellsB = other.lengthInCells,
+              widCellsB = other.widthInCells,
+              cellPx = path.cellPx,
+            )
+          val hardGap = if (otherIsAhead) 7f else 3f
+          val softGap = hardGap + 18f
+          if (candGap < softGap && (otherIsAhead || candGap < 2f)) {
+            val curGap =
+              busCapsuleSurfaceGap(
+                posA = curSample.pos,
+                angleDegA = curSample.angleDeg,
+                lenCellsA = dv.lengthInCells,
+                widCellsA = dv.widthInCells,
+                posB = otherSample.pos,
+                angleDegB = otherSample.angleDeg,
+                lenCellsB = other.lengthInCells,
+                widCellsB = other.widthInCells,
+                cellPx = path.cellPx,
+              )
+            val movingCloser = candGap < curGap - 0.01f
+            if (!otherIsAhead && !movingCloser) continue
+
+            if (curGap <= hardGap) {
+              if (movingCloser || (otherIsAhead && candGap <= curGap + 0.1f)) {
+                maxDistAllowed = curDist
+                speedFactor = 0f
+              }
+            } else {
+              val slow = ((curGap - hardGap) / (softGap - hardGap)).coerceIn(0f, 1f)
+              speedFactor = minOf(speedFactor, slow)
+              if (candGap < hardGap) {
+                var lo = curDist
+                var hi = maxDistAllowed
+                repeat(6) {
+                  val mid = (lo + hi) * 0.5f
+                  val ms = path.sampleAtDist(mid)
+                  val g =
+                    busCapsuleSurfaceGap(
+                      posA = ms.pos,
+                      angleDegA = ms.angleDeg,
+                      lenCellsA = dv.lengthInCells,
+                      widCellsA = dv.widthInCells,
+                      posB = otherSample.pos,
+                      angleDegB = otherSample.angleDeg,
+                      lenCellsB = other.lengthInCells,
+                      widCellsB = other.widthInCells,
+                      cellPx = path.cellPx,
+                    )
+                  if (g >= hardGap) lo = mid else hi = mid
+                }
+                maxDistAllowed = minOf(maxDistAllowed, lo)
+              }
+            }
+          }
+        }
+
+        val pScaled = (p0 + rawStep * speedFactor).coerceIn(p0, pWant)
+        val scaledDist = exitEase(pScaled) * path.totalLenPx
+        val finalP =
+          if (scaledDist <= maxDistAllowed + 1e-3f) {
+            pScaled
+          } else {
+            var lo = p0
+            var hi = pScaled
+            repeat(7) {
+              val mid = (lo + hi) * 0.5f
+              if (exitEase(mid) * path.totalLenPx <= maxDistAllowed) lo = mid else hi = mid
+            }
+            lo
+          }
+
+        dv =
+          if (finalP >= 0.999f) {
+            dv.copy(
+              animProgress = 1f,
+              stage = VehicleStage.PARKED,
+              bounceTimer = 0.24f,
+              roofOpenProgress = 0f,
+            )
+          } else {
+            dv.copy(animProgress = finalP, roofOpenProgress = 0f)
+          }
+        vehicles[idx] = dv
+        if (dv.stage == VehicleStage.DRIVING_TO_SLOT) {
+          updatedSamples[dv.id] = path.sampleAtFraction(exitEase(finalP))
+        }
+      }
+    }
+
+    // 1c. Update VIP Helicopter airlift state machine
+    var heli = state.vipHelicopter
+    if (heli != null) {
+      val nextRotorTimer = heli.rotorTimerSec + dt
+      heli =
+        when (heli.phase) {
+          VipHeliPhase.APPROACHING_BUS -> {
+            val p = heli.phaseProgress + dt / 0.55f
+            if (p >= 1f) {
+              heli.copy(phase = VipHeliPhase.HOVER_GRABBING, phaseProgress = 0f, rotorTimerSec = nextRotorTimer)
+            } else {
+              heli.copy(phaseProgress = p, rotorTimerSec = nextRotorTimer)
+            }
+          }
+          VipHeliPhase.HOVER_GRABBING -> {
+            val p = heli.phaseProgress + dt / 0.34f
+            if (p >= 1f) {
+              heli.copy(phase = VipHeliPhase.CARRYING_TO_VIP, phaseProgress = 0f, rotorTimerSec = nextRotorTimer)
+            } else {
+              heli.copy(phaseProgress = p, rotorTimerSec = nextRotorTimer)
+            }
+          }
+          VipHeliPhase.CARRYING_TO_VIP -> {
+            val p = heli.phaseProgress + dt / 0.90f
+            val vIdx = vehicles.indexOfFirst { it.id == heli.targetVehicleId }
+            if (p >= 1f) {
+              if (vIdx >= 0) {
+                val bus = vehicles[vIdx]
+                vehicles[vIdx] =
+                  bus.copy(
+                    stage = VehicleStage.PARKED,
+                    slotIndex = heli.targetSlotIndex,
+                    animProgress = 1f,
+                    roofOpenProgress = 1f,
+                    bounceTimer = 0.28f,
+                    squashFactor = 1f,
+                  )
+                if (heli.targetSlotIndex in slots.indices) {
+                  slots[heli.targetSlotIndex] =
+                    slots[heli.targetSlotIndex].copy(unlocked = true, occupantVehicleId = bus.id)
+                }
+                val needed = (bus.capacity - bus.reservedCount).coerceAtLeast(0)
+                if (needed > 0) {
+                  activeBoardStreams.add(
+                    ActiveBoardStream(
+                      targetVehicleId = bus.id,
+                      targetSlotIndex = heli.targetSlotIndex,
+                      color = bus.color,
+                      remainingToLaunch = needed,
+                      cooldownSec = 0f,
+                      centerRingOnly = true,
+                    )
+                  )
+                }
+              }
+              soundEngine.playUnlock()
+              val slotXNorm = slotNormalizedX(heli.targetSlotIndex, slots.size)
+              spawnConfettiBurst(particles, slotXNorm, 0.354f, count = 12)
+              heli.copy(phase = VipHeliPhase.FLYING_AWAY, phaseProgress = 0f, rotorTimerSec = nextRotorTimer)
+            } else {
+              if (vIdx >= 0) {
+                vehicles[vIdx] = vehicles[vIdx].copy(animProgress = p, roofOpenProgress = 0f)
+              }
+              heli.copy(phaseProgress = p, rotorTimerSec = nextRotorTimer)
+            }
+          }
+          VipHeliPhase.FLYING_AWAY -> {
+            val p = heli.phaseProgress + dt / 0.50f
+            if (p >= 1f) {
+              soundEngine.stopHelicopterSound()
+              null
+            } else {
+              heli.copy(phaseProgress = p, rotorTimerSec = nextRotorTimer)
+            }
+          }
+        }
     }
 
     // 2. Spawn queued vehicles from tunnels when exit cell is clear
@@ -791,7 +1054,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 v.roofOpenProgress >= 0.14f &&
                 v.color == rowColor &&
                 v.reservedCount < v.capacity &&
-                (perBusBoardingCooldown[v.id] ?: 0f) <= 0f
+                (perBusBoardingCooldown[v.id] ?: 0f) <= 0f &&
+                activeBoardStreams.none { it.targetVehicleId == v.id }
             }
             .sortedBy { (_, v) -> v.slotIndex }
             .map { it.index }
@@ -864,7 +1128,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                   v.roofOpenProgress >= 0.14f &&
                   v.color == candidate.color &&
                   v.reservedCount < v.capacity &&
-                  (perBusBoardingCooldown[v.id] ?: 0f) <= 0f
+                  (perBusBoardingCooldown[v.id] ?: 0f) <= 0f &&
+                  activeBoardStreams.none { it.targetVehicleId == v.id }
               }
               .minByOrNull { (_, v) -> v.slotIndex }
               ?.index
@@ -900,6 +1165,89 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       passengers = passengers.filterIndexed { index, _ -> index !in removeSet }.toMutableList()
       for (k in passengers.indices) {
         passengers[k] = passengers[k].copy(queueIndex = k)
+      }
+    }
+
+    // 4b. Stream matching-color passengers one-by-one from the round track into active Board-booster buses
+    if (activeBoardStreams.isNotEmpty()) {
+      var anyRemovedByStream = false
+      val streamIter = activeBoardStreams.iterator()
+      while (streamIter.hasNext()) {
+        val stream = streamIter.next()
+        val vIdx = vehicles.indexOfFirst { it.id == stream.targetVehicleId }
+        if (vIdx < 0) {
+          streamIter.remove()
+          continue
+        }
+        val bus = vehicles[vIdx]
+        if (bus.stage != VehicleStage.PARKED || bus.reservedCount >= bus.capacity || stream.remainingToLaunch <= 0) {
+          streamIter.remove()
+          continue
+        }
+        stream.cooldownSec -= dt
+        if (stream.cooldownSec <= 0f) {
+          val matchEntry =
+            if (stream.centerRingOnly) {
+              passengers
+                .withIndex()
+                .filter { it.value.color == stream.color && it.value.segment == ConveyorSegment.RING }
+                .minWithOrNull(
+                  compareBy<IndexedValue<ConveyorPassenger>>(
+                    { geom.forwardRingDistance(geom.wrapRing(it.value.distDp), geom.boardingGateCenterDp) },
+                    { it.value.colInRow },
+                    { it.value.queueIndex },
+                  )
+                )
+            } else {
+              passengers
+                .withIndex()
+                .filter { it.value.color == stream.color }
+                .minWithOrNull(
+                  compareBy<IndexedValue<ConveyorPassenger>>(
+                    {
+                      when (it.value.segment) {
+                        ConveyorSegment.RING -> 0
+                        ConveyorSegment.LEFT_ARM -> 1
+                        ConveyorSegment.RIGHT_ARM -> 2
+                      }
+                    },
+                    { it.value.queueIndex },
+                  )
+                )
+            }
+          if (matchEntry == null) {
+            streamIter.remove()
+          } else {
+            val (passIdx, candidate) = matchEntry
+            passengers.removeAt(passIdx)
+            anyRemovedByStream = true
+            vehicles[vIdx] = bus.copy(reservedCount = bus.reservedCount + 1)
+            val (_, posDp) = geom.passengerCoords(candidate.segment, candidate.distDp, candidate.colInRow)
+            jumps.add(
+              JumpingPassenger(
+                id = nextEntityId++,
+                color = candidate.color,
+                targetVehicleId = bus.id,
+                targetSlotIndex = bus.slotIndex,
+                startNormX = (posDp.first / geom.widthDp).coerceIn(0.03f, 0.97f),
+                startNormY = (posDp.second / geom.heightDp).coerceIn(0.02f, 0.44f),
+                progress = 0f,
+                speed = 1f / 0.24f,
+              )
+            )
+            stream.remainingToLaunch -= 1
+            stream.cooldownSec = 0.060f
+            loseGraceTimer = 0f
+            if (stream.remainingToLaunch <= 0) {
+              streamIter.remove()
+            }
+          }
+        }
+      }
+      if (anyRemovedByStream) {
+        for (k in passengers.indices) {
+          passengers[k] = passengers[k].copy(queueIndex = k)
+        }
       }
     }
 
@@ -949,7 +1297,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             soundEngine.playDing()
             val sIdx = bus.slotIndex
             if (sIdx in slots.indices && slots[sIdx].occupantVehicleId == bus.id) {
-              slots[sIdx] = slots[sIdx].copy(occupantVehicleId = null)
+              val s = slots[sIdx]
+              slots[sIdx] =
+                if (s.kind == SlotKind.VIP) s.copy(unlocked = false, occupantVehicleId = null)
+                else s.copy(occupantVehicleId = null)
             }
             vehicles[vIdx] =
               bus.copy(
@@ -1019,6 +1370,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     val stillShuffling = vehicles.any { it.stage == VehicleStage.SHUFFLING }
 
+    // Reveal any '?' mystery buses whose forward path became clear (e.g. after shuffle or tunnel settle)
+    if (!stillShuffling && vehicles.any { it.stage == VehicleStage.IN_LOT && it.isMystery }) {
+      if (revealClearMysteryVehicles(vehicles, particles, state.gridCols, state.gridRows, state.isOrthographicLot)) {
+        soundEngine.playUnlock()
+      }
+    }
+
     // Update tutorial hint vehicle if cleared
     if (state.isTutorial && !stillShuffling) {
       val stillInLot =
@@ -1037,11 +1395,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val allDone =
       passengers.isEmpty() &&
         jumps.isEmpty() &&
+        heli == null &&
         vehicles.none {
           it.stage == VehicleStage.INTRO_SLIDING ||
             it.stage == VehicleStage.IN_LOT ||
             it.stage == VehicleStage.SHUFFLING ||
             it.stage == VehicleStage.SPAWNING_FROM_TUNNEL ||
+            it.stage == VehicleStage.VIP_AIRLIFT ||
             it.stage == VehicleStage.EXITING_LOT ||
             it.stage == VehicleStage.DRIVING_TO_SLOT ||
             it.stage == VehicleStage.PARKED ||
@@ -1057,6 +1417,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
           else -> 1
         }
       soundEngine.playWin()
+      soundEngine.playApplause()
       spawnConfettiBurst(particles, 0.3f, 0.35f, 24)
       spawnConfettiBurst(particles, 0.7f, 0.35f, 24)
       viewModelScope.launch {
@@ -1068,15 +1429,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     } else {
       val anyTransit =
         jumps.isNotEmpty() ||
+          heli != null ||
           vehicles.any {
             it.stage == VehicleStage.SHUFFLING ||
+              it.stage == VehicleStage.VIP_AIRLIFT ||
               it.stage == VehicleStage.EXITING_LOT ||
               it.stage == VehicleStage.DRIVING_TO_SLOT ||
               it.stage == VehicleStage.DEPARTING_FULL
           }
       val anyFreeSlot = slots.any { it.unlocked && it.occupantVehicleId == null }
 
-      if (!anyTransit && !anyFreeSlot && passengers.isNotEmpty()) {
+      if (activeBoardStreams.isEmpty() && !anyTransit && !anyFreeSlot && passengers.isNotEmpty()) {
         val parkedColors =
           vehicles
             .filter { it.stage == VehicleStage.PARKED && it.reservedCount < it.capacity }
@@ -1140,7 +1503,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         tutorialVehicleId = tutorialId,
         statusBannerText = if (statusBannerTimer > 0f) it.statusBannerText else null,
         isShuffling = stillShuffling,
+        vipHelicopter = heli,
       )
+    }
+  }
+
+  fun cancelVipSelection() {
+    if (_uiState.value.isVipSelectionActive) {
+      statusBannerTimer = 0f
+      _uiState.update { it.copy(isVipSelectionActive = false, statusBannerText = null) }
     }
   }
 
@@ -1151,7 +1522,116 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val tapped =
       state.vehicles.firstOrNull { v ->
         v.stage == VehicleStage.IN_LOT && CollisionEngine.pointHitsVehicle(gridX, gridY, v)
-      } ?: return
+      }
+
+    if (state.isVipSelectionActive) {
+      if (tapped == null) {
+        statusBannerTimer = 2.0f
+        _uiState.update { it.copy(statusBannerText = "Tap any bus for VIP Helicopter!") }
+        return
+      }
+      val vipSlotIdx = 0
+      val vipSlot = state.slots.getOrNull(vipSlotIdx)
+      if (state.vipHelicopter != null || (vipSlot != null && vipSlot.occupantVehicleId != null)) {
+        soundEngine.playBonk()
+        statusBannerTimer = 1.5f
+        _uiState.update {
+          it.copy(
+            isVipSelectionActive = false,
+            statusBannerText = "VIP stand is occupied!",
+          )
+        }
+        return
+      }
+      val updatedSlots = state.slots.toMutableList()
+      if (vipSlotIdx in updatedSlots.indices) {
+        updatedSlots[vipSlotIdx] = updatedSlots[vipSlotIdx].copy(unlocked = true, occupantVehicleId = tapped.id)
+      }
+      val updatedVehicles =
+        state.vehicles
+          .map { v ->
+            if (v.id == tapped.id) {
+              v.copy(
+                stage = VehicleStage.VIP_AIRLIFT,
+                slotIndex = vipSlotIdx,
+                startX = v.x,
+                startY = v.y,
+                targetX = v.x,
+                targetY = v.y,
+                animProgress = 0f,
+                isMystery = false,
+                bumpOffset = 0f,
+                bumpMaxDist = 0f,
+                shakePhase = 0f,
+                flashRedTimer = 0f,
+              )
+            } else {
+              v
+            }
+          }
+          .toMutableList()
+
+      val newParticles = state.particles.toMutableList()
+      val (normX, normY) =
+        isoGridToPlayfieldNorm(
+          tapped.x,
+          tapped.y,
+          state.gridCols,
+          state.gridRows,
+          state.isOrthographicLot,
+        )
+      repeat(8) {
+        newParticles.add(
+          Particle(
+            id = nextEntityId++,
+            x = normX,
+            y = normY,
+            vx = (Random.nextFloat() - 0.5f) * 0.25f,
+            vy = (Random.nextFloat() - 0.5f) * 0.25f,
+            color = GoldCoin,
+            sizeDp = 7f,
+            life = 0.42f,
+            maxLife = 0.42f,
+            isSpark = true,
+          )
+        )
+      }
+      if (revealClearMysteryVehicles(updatedVehicles, newParticles, state.gridCols, state.gridRows, state.isOrthographicLot)) {
+        soundEngine.playUnlock()
+      }
+
+      soundEngine.startHelicopterSound()
+      val updatedVipCount = (_uiState.value.vipBoosters - 1).coerceAtLeast(0)
+      _progress.value = _progress.value.copy(vipBoosters = updatedVipCount)
+      viewModelScope.launch {
+        prefsRepo.setBoosterCount(vip = updatedVipCount)
+      }
+      statusBannerTimer = 0f
+      val heliState =
+        VipHelicopterState(
+          targetVehicleId = tapped.id,
+          phase = VipHeliPhase.APPROACHING_BUS,
+          phaseProgress = 0f,
+          rotorTimerSec = 0f,
+          busStartX = tapped.x,
+          busStartY = tapped.y,
+          targetSlotIndex = vipSlotIdx,
+        )
+      _uiState.update {
+        it.copy(
+          vehicles = updatedVehicles,
+          slots = updatedSlots,
+          particles = newParticles,
+          isVipSelectionActive = false,
+          vipBoosters = (it.vipBoosters - 1).coerceAtLeast(0),
+          vipHelicopter = heliState,
+          statusBannerText = null,
+        )
+      }
+      return
+    }
+
+    if (tapped == null) return
 
     val lotBlockers =
       state.vehicles.mapNotNull {
@@ -1167,8 +1647,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       soundEngine.playBonk()
       val lungeDist = (sweep.freeDistance + 0.08f).coerceIn(0.14f, 0.34f)
       val impactAdvance = sweep.freeDistance.coerceAtMost(0.55f) + tapped.lengthInCells * 0.44f
-      val impactGx = tapped.x + tapped.direction.dx * impactAdvance
-      val impactGy = tapped.y + tapped.direction.dy * impactAdvance
+      val impactGx = tapped.x + tapped.effectiveDx * impactAdvance
+      val impactGy = tapped.y + tapped.effectiveDy * impactAdvance
       val (impactNormX, impactNormY) =
         isoGridToPlayfieldNorm(
           impactGx,
@@ -1213,7 +1693,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val freeSlotIndex = state.slots.indexOfFirst { it.unlocked && it.occupantVehicleId == null }
     if (freeSlotIndex < 0) {
       soundEngine.playBonk()
-      statusBannerTimer = 1.6f
       val (nx, ny) =
         isoGridToPlayfieldNorm(
           tapped.x,
@@ -1232,7 +1711,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         it.copy(
           vehicles = updated,
           particles = fullBayParticles,
-          statusBannerText = "Waiting bay full! Board passengers or unlock a slot.",
         )
       }
       return
@@ -1242,22 +1720,27 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val updatedSlots = state.slots.toMutableList()
     updatedSlots[freeSlotIndex] = updatedSlots[freeSlotIndex].copy(occupantVehicleId = tapped.id)
 
+    val assignedExitOrder = nextExitOrder++
     val updatedVehicles =
-      state.vehicles.map { v ->
-        if (v.id == tapped.id) {
-          v.copy(
-            stage = VehicleStage.DRIVING_TO_SLOT,
-            slotIndex = freeSlotIndex,
-            startX = v.x,
-            startY = v.y,
-            targetX = v.x,
-            targetY = v.y,
-            animProgress = 0f,
-          )
-        } else {
-          v
+      state.vehicles
+        .map { v ->
+          if (v.id == tapped.id) {
+            v.copy(
+              stage = VehicleStage.DRIVING_TO_SLOT,
+              slotIndex = freeSlotIndex,
+              startX = v.x,
+              startY = v.y,
+              targetX = v.x,
+              targetY = v.y,
+              animProgress = 0f,
+              exitOrder = assignedExitOrder,
+              isMystery = false,
+            )
+          } else {
+            v
+          }
         }
-      }
+        .toMutableList()
 
     // Spawn dust puff particles at tapped vehicle
     val newParticles = state.particles.toMutableList()
@@ -1283,6 +1766,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
           maxLife = 0.4f,
         )
       )
+    }
+
+    if (revealClearMysteryVehicles(updatedVehicles, newParticles, state.gridCols, state.gridRows, state.isOrthographicLot)) {
+      soundEngine.playUnlock()
     }
 
     _uiState.update {
@@ -1336,6 +1823,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     if (state.outcome != GameOutcome.PLAYING || state.isShuffling) return
     soundEngine.playClick()
 
+    if (state.isVipSelectionActive && type != BoosterType.VIP_SLOT) {
+      _uiState.update { it.copy(isVipSelectionActive = false, statusBannerText = null) }
+    }
+
     val owned =
       when (type) {
         BoosterType.BOARD -> state.boardBoosters
@@ -1347,6 +1838,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       _uiState.update { it.copy(showBoardBoosterHand = false) }
     } else if (type == BoosterType.REFRESH && state.showRefreshBoosterHand) {
       _uiState.update { it.copy(showRefreshBoosterHand = false) }
+    } else if (type == BoosterType.VIP_SLOT && state.showVipBoosterHand) {
+      _uiState.update { it.copy(showVipBoosterHand = false) }
     }
 
     if (owned <= 0) {
@@ -1366,30 +1859,50 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     soundEngine.playClick()
     soundEngine.playDing()
+    val newBoard = state.boardBoosters + if (type == BoosterType.BOARD) 1 else 0
+    val newRefresh = state.refreshBoosters + if (type == BoosterType.REFRESH) 1 else 0
+    val newVip = state.vipBoosters + if (type == BoosterType.VIP_SLOT) 1 else 0
     viewModelScope.launch {
       prefsRepo.adjustCoins(-type.costCoins)
       when (type) {
-        BoosterType.BOARD -> prefsRepo.setBoosterCount(board = _progress.value.boardBoosters + 1)
-        BoosterType.REFRESH -> prefsRepo.setBoosterCount(refresh = _progress.value.refreshBoosters + 1)
-        BoosterType.VIP_SLOT -> prefsRepo.setBoosterCount(vip = _progress.value.vipBoosters + 1)
-      }
-    }
-    _uiState.update { it.copy(activeBoosterShop = null, shopNotice = null) }
-  }
-
-  fun claimFreeBooster(type: BoosterType) {
-    soundEngine.playClick()
-    soundEngine.playUnlock()
-    viewModelScope.launch {
-      when (type) {
-        BoosterType.BOARD -> prefsRepo.setBoosterCount(board = _progress.value.boardBoosters + 1)
-        BoosterType.REFRESH -> prefsRepo.setBoosterCount(refresh = _progress.value.refreshBoosters + 1)
-        BoosterType.VIP_SLOT -> prefsRepo.setBoosterCount(vip = _progress.value.vipBoosters + 1)
+        BoosterType.BOARD -> prefsRepo.setBoosterCount(board = (_progress.value.boardBoosters + 1).coerceAtLeast(newBoard))
+        BoosterType.REFRESH -> prefsRepo.setBoosterCount(refresh = (_progress.value.refreshBoosters + 1).coerceAtLeast(newRefresh))
+        BoosterType.VIP_SLOT -> prefsRepo.setBoosterCount(vip = (_progress.value.vipBoosters + 1).coerceAtLeast(newVip))
       }
     }
     statusBannerTimer = 1.6f
     _uiState.update {
       it.copy(
+        coins = (it.coins - type.costCoins).coerceAtLeast(0),
+        boardBoosters = if (type == BoosterType.BOARD) it.boardBoosters + 1 else it.boardBoosters,
+        refreshBoosters = if (type == BoosterType.REFRESH) it.refreshBoosters + 1 else it.refreshBoosters,
+        vipBoosters = if (type == BoosterType.VIP_SLOT) it.vipBoosters + 1 else it.vipBoosters,
+        activeBoosterShop = null,
+        shopNotice = null,
+        statusBannerText = "+1 ${type.title} added!",
+      )
+    }
+  }
+
+  fun claimFreeBooster(type: BoosterType) {
+    soundEngine.playClick()
+    soundEngine.playUnlock()
+    val newBoard = (_uiState.value.boardBoosters + if (type == BoosterType.BOARD) 1 else 0)
+    val newRefresh = (_uiState.value.refreshBoosters + if (type == BoosterType.REFRESH) 1 else 0)
+    val newVip = (_uiState.value.vipBoosters + if (type == BoosterType.VIP_SLOT) 1 else 0)
+    viewModelScope.launch {
+      when (type) {
+        BoosterType.BOARD -> prefsRepo.setBoosterCount(board = (_progress.value.boardBoosters + 1).coerceAtLeast(newBoard))
+        BoosterType.REFRESH -> prefsRepo.setBoosterCount(refresh = (_progress.value.refreshBoosters + 1).coerceAtLeast(newRefresh))
+        BoosterType.VIP_SLOT -> prefsRepo.setBoosterCount(vip = (_progress.value.vipBoosters + 1).coerceAtLeast(newVip))
+      }
+    }
+    statusBannerTimer = 1.6f
+    _uiState.update {
+      it.copy(
+        boardBoosters = if (type == BoosterType.BOARD) it.boardBoosters + 1 else it.boardBoosters,
+        refreshBoosters = if (type == BoosterType.REFRESH) it.refreshBoosters + 1 else it.refreshBoosters,
+        vipBoosters = if (type == BoosterType.VIP_SLOT) it.vipBoosters + 1 else it.vipBoosters,
         activeBoosterShop = null,
         shopNotice = null,
         statusBannerText = "+1 ${type.title} added!",
@@ -1423,12 +1936,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       BoosterType.BOARD -> {
         var workingVehicles = state.vehicles.toMutableList()
         var workingSlots = state.slots.toMutableList()
+        val streamingIds = activeBoardStreams.map { it.targetVehicleId }.toHashSet()
 
         var bufferedBuses =
           workingVehicles
             .filter {
               (it.stage == VehicleStage.PARKED || it.stage == VehicleStage.DRIVING_TO_SLOT) &&
-                it.reservedCount < it.capacity
+                it.reservedCount < it.capacity &&
+                it.id !in streamingIds
             }
             .sortedBy { it.slotIndex }
 
@@ -1463,6 +1978,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                   animProgress = 1f,
                   roofOpenProgress = 1f,
                   bounceTimer = 0.24f,
+                  isMystery = false,
                 )
               bufferedBuses = listOf(workingVehicles[pickIdx])
             }
@@ -1484,73 +2000,32 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val vIdx = updatedVehicles.indexOfFirst { it.id == activeBus.id }
         if (vIdx < 0) return
 
-        var bus =
+        val bus =
           updatedVehicles[vIdx].copy(
             stage = VehicleStage.PARKED,
             animProgress = 1f,
             roofOpenProgress = 1f,
             bounceTimer = 0.24f,
           )
-        val remainingPassengers = state.passengers.toMutableList()
-        val newJumps = state.jumpingPassengers.toMutableList()
-        var boardedAny = false
-
-        val needed = (bus.capacity - bus.reservedCount).coerceAtLeast(0)
-        // Pick matching passengers of the active bus color only (RING first, closest first), leaving all other colors untouched
-        val matchedEntries =
-          remainingPassengers
-            .withIndex()
-            .filter { it.value.color == bus.color }
-            .sortedWith(
-              compareBy<IndexedValue<ConveyorPassenger>>(
-                {
-                  when (it.value.segment) {
-                    ConveyorSegment.RING -> 0
-                    ConveyorSegment.LEFT_ARM -> 1
-                    ConveyorSegment.RIGHT_ARM -> 2
-                  }
-                },
-                { -it.value.distDp },
-              )
-            )
-            .take(needed)
-
-        if (matchedEntries.isNotEmpty()) {
-          val indicesToRemove = matchedEntries.map { it.index }.toHashSet()
-          matchedEntries.forEachIndexed { launchIdx, (_, passenger) ->
-            bus = bus.copy(reservedCount = bus.reservedCount + 1)
-            boardedAny = true
-            val (_, posDp) = laneGeometry.passengerCoords(passenger.segment, passenger.distDp, passenger.colInRow)
-            newJumps.add(
-              JumpingPassenger(
-                id = nextEntityId++,
-                color = passenger.color,
-                targetVehicleId = bus.id,
-                targetSlotIndex = bus.slotIndex,
-                startNormX = (posDp.first / laneGeometry.widthDp).coerceIn(0.03f, 0.97f),
-                startNormY = (posDp.second / laneGeometry.heightDp).coerceIn(0.02f, 0.44f),
-                progress = 0f,
-                // Fast, crisp staggered flight so counter ticks down smoothly (e.g. 24 -> 0) as each passenger lands
-                speed = 1f / (0.16f + launchIdx * 0.014f),
-              )
-            )
-          }
-          val filtered = remainingPassengers.filterIndexed { idx, _ -> idx !in indicesToRemove }
-          remainingPassengers.clear()
-          remainingPassengers.addAll(filtered)
-        }
-
         updatedVehicles[vIdx] = bus
 
-        if (!boardedAny) {
+        val needed = (bus.capacity - bus.reservedCount).coerceAtLeast(0)
+        val hasMatchingPassenger = needed > 0 && state.passengers.any { it.color == bus.color }
+        if (!hasMatchingPassenger) {
           statusBannerTimer = 1.5f
           _uiState.update { it.copy(statusBannerText = "No matching passengers left on track!") }
           return
         }
 
-        for (k in remainingPassengers.indices) {
-          remainingPassengers[k] = remainingPassengers[k].copy(queueIndex = k)
-        }
+        activeBoardStreams.add(
+          ActiveBoardStream(
+            targetVehicleId = bus.id,
+            targetSlotIndex = bus.slotIndex,
+            color = bus.color,
+            remainingToLaunch = needed,
+            cooldownSec = 0f,
+          )
+        )
         soundEngine.playWhoosh()
         loseGraceTimer = 0f
         viewModelScope.launch {
@@ -1560,8 +2035,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
           it.copy(
             vehicles = updatedVehicles,
             slots = workingSlots,
-            passengers = remainingPassengers,
-            jumpingPassengers = newJumps,
             boardBoosters = (it.boardBoosters - 1).coerceAtLeast(0),
           )
         }
@@ -1601,7 +2074,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             val midX = ((old.x + ux * push) * 0.45f + randX * 0.55f).coerceIn(minBoundX, maxBoundX)
             val midY = ((old.y + uy * push) * 0.45f + randY * 0.55f).coerceIn(minBoundY, maxBoundY)
 
-            val startAngle = old.direction.angleDeg
+            val startAngle = old.effectiveAngleDeg
             val spinSign = if (rng.nextBoolean()) 1f else -1f
             val spinDelta = (200 + rng.nextInt(160)).toFloat() * spinSign
             val midAngle = startAngle + spinDelta
@@ -1646,23 +2119,37 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       }
 
       BoosterType.VIP_SLOT -> {
-        val targetSlotIdx =
-          if (!state.slots[0].unlocked) 0
-          else state.slots.indexOfFirst { !it.unlocked }
-        if (targetSlotIdx < 0) {
-          statusBannerTimer = 1.5f
-          _uiState.update { it.copy(statusBannerText = "All waiting slots are already unlocked!") }
+        if (state.isVipSelectionActive) {
+          statusBannerTimer = 0f
+          _uiState.update { it.copy(isVipSelectionActive = false, statusBannerText = null) }
           return
         }
-        soundEngine.playUnlock()
-        viewModelScope.launch {
-          prefsRepo.setBoosterCount(vip = (_progress.value.vipBoosters - 1).coerceAtLeast(0))
+        if (state.vipHelicopter != null) {
+          soundEngine.playBonk()
+          statusBannerTimer = 1.4f
+          _uiState.update { it.copy(statusBannerText = "VIP Helicopter is already in flight!") }
+          return
         }
-        val updatedSlots =
-          state.slots.mapIndexed { idx, s ->
-            if (idx == targetSlotIdx) s.copy(unlocked = true) else s
-          }
-        _uiState.update { it.copy(slots = updatedSlots) }
+        val vipSlot = state.slots.firstOrNull { it.kind == SlotKind.VIP }
+        if (vipSlot != null && vipSlot.occupantVehicleId != null) {
+          soundEngine.playBonk()
+          statusBannerTimer = 1.5f
+          _uiState.update { it.copy(statusBannerText = "VIP stand is occupied!") }
+          return
+        }
+        if (state.vehicles.none { it.stage == VehicleStage.IN_LOT }) {
+          soundEngine.playBonk()
+          statusBannerTimer = 1.5f
+          _uiState.update { it.copy(statusBannerText = "No buses left in the parking lot!") }
+          return
+        }
+        statusBannerTimer = 3.2f
+        _uiState.update {
+          it.copy(
+            isVipSelectionActive = true,
+            statusBannerText = "Tap any bus for VIP Helicopter!",
+          )
+        }
       }
     }
   }
@@ -1741,15 +2228,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val d0 = if (s.isHorizontal) Direction.LEFT else Direction.UP
         val d1 = if (s.isHorizontal) Direction.RIGHT else Direction.DOWN
         Pair(
-          b.copy(x = s.cx, y = s.cy, direction = d0),
-          b.copy(x = s.cx, y = s.cy, direction = d1),
+          b.copy(x = s.cx, y = s.cy, direction = d0, customAngleDeg = null),
+          b.copy(x = s.cx, y = s.cy, direction = d1, customAngleDeg = null),
         )
       }
     val boxes = Array(n) { CollisionEngine.boxForVehicle(candidateEntities[it].first) }
 
     fun blockersFor(i: Int, v: VehicleEntity): List<Int> {
       val list = ArrayList<Int>()
-      val step = 0.10f
+      val step = 0.25f
       val maxDist = maxOf(cols, rows).toFloat() + v.lengthInCells + 2.0f
       var dist = step
       while (dist <= maxDist) {
@@ -1834,7 +2321,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       val candidateList =
         inLot.mapIndexed { idx, v ->
           val (nx, ny) = shuffledPos[idx]
-          v.copy(x = nx, y = ny, direction = dirs[rng.nextInt(dirs.size)])
+          v.copy(x = nx, y = ny, direction = dirs[rng.nextInt(dirs.size)], customAngleDeg = null)
         }
       var hasOverlap = false
       for (i in candidateList.indices) {
@@ -1855,19 +2342,76 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     return inLot.map { v ->
       val outDir = if (v.y <= rows * 0.5f) Direction.UP else Direction.DOWN
-      v.copy(direction = outDir)
+      v.copy(direction = outDir, customAngleDeg = null)
     }
   }
 
+  private fun revealClearMysteryVehicles(
+    vehicles: MutableList<VehicleEntity>,
+    particles: MutableList<Particle>,
+    gridCols: Int,
+    gridRows: Int,
+    isOrthographicLot: Boolean,
+  ): Boolean {
+    val blockers =
+      vehicles.mapNotNull {
+        when (it.stage) {
+          VehicleStage.IN_LOT, VehicleStage.SPAWNING_FROM_TUNNEL -> it
+          VehicleStage.INTRO_SLIDING -> it.copy(x = it.targetX, y = it.targetY)
+          VehicleStage.SHUFFLING -> it.copy(x = it.targetX, y = it.targetY)
+          else -> null
+        }
+      }
+    var anyRevealed = false
+    for (i in vehicles.indices) {
+      val v = vehicles[i]
+      if (v.stage != VehicleStage.IN_LOT || !v.isMystery) continue
+      if (CollisionEngine.checkPath(v, blockers, gridCols, gridRows).isClear) {
+        vehicles[i] = v.copy(isMystery = false, bounceTimer = 0.28f)
+        anyRevealed = true
+        val (nx, ny) = isoGridToPlayfieldNorm(v.x, v.y, gridCols, gridRows, isOrthographicLot)
+        repeat(10) { k ->
+          val angle = (k.toFloat() / 10f) * (2f * PI.toFloat()) + Random.nextFloat() * 0.35f
+          val speed = 0.12f + Random.nextFloat() * 0.16f
+          particles.add(
+            Particle(
+              id = nextEntityId++,
+              x = nx,
+              y = ny,
+              vx = cos(angle) * speed,
+              vy = sin(angle) * speed - 0.05f,
+              color = if (k % 2 == 0) GoldCoin else Color.White,
+              sizeDp = 5.5f + Random.nextFloat() * 3f,
+              life = 0.38f,
+              maxLife = 0.38f,
+              isSpark = true,
+            )
+          )
+        }
+      }
+    }
+    return anyRevealed
+  }
+
+  fun reviveFreeOnLose() {
+    performReviveOnLose(costCoins = 0)
+  }
+
   fun reviveOnLose() {
+    performReviveOnLose(costCoins = 2000)
+  }
+
+  private fun performReviveOnLose(costCoins: Int) {
     val state = _uiState.value
-    if (state.coins < 200) {
+    if (costCoins > 0 && state.coins < costCoins) {
       soundEngine.playBonk()
-      _uiState.update { it.copy(shopNotice = "Need 200 coins to revive!") }
+      _uiState.update { it.copy(shopNotice = "Need $costCoins coins to revive!") }
       return
     }
     soundEngine.playDing()
-    viewModelScope.launch { prefsRepo.adjustCoins(-200) }
+    if (costCoins > 0) {
+      viewModelScope.launch { prefsRepo.adjustCoins(-costCoins) }
+    }
     val lockedIdx = state.slots.indexOfFirst { !it.unlocked }
     val updatedSlots =
       if (lockedIdx >= 0) {
@@ -1898,7 +2442,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         updatedPassengers = mutablePass.mapIndexed { idx, p -> p.copy(queueIndex = idx) }
         finalSlots =
           updatedSlots.map { s ->
-            if (s.occupantVehicleId == freeCandidate.id) s.copy(occupantVehicleId = null) else s
+            if (s.occupantVehicleId == freeCandidate.id) {
+              if (s.kind == SlotKind.VIP) s.copy(unlocked = false, occupantVehicleId = null)
+              else s.copy(occupantVehicleId = null)
+            } else {
+              s
+            }
           }
         updatedVehicles =
           state.vehicles.map { v ->
@@ -1932,6 +2481,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
   fun pauseGame() {
     soundEngine.playPauseClick()
+    soundEngine.stopHelicopterSound()
     if (_uiState.value.outcome == GameOutcome.PLAYING) {
       _uiState.update { it.copy(outcome = GameOutcome.PAUSED, isSpeedBoosted = false) }
     }
@@ -1941,7 +2491,42 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     soundEngine.playClick()
     if (_uiState.value.outcome == GameOutcome.PAUSED) {
       _uiState.update { it.copy(outcome = GameOutcome.PLAYING) }
+      if (_uiState.value.vipHelicopter != null) {
+        soundEngine.startHelicopterSound()
+      }
     }
+  }
+
+  fun pauseHelicopterAudio() {
+    soundEngine.stopHelicopterSound()
+  }
+
+  fun resumeHelicopterAudioIfActive() {
+    val s = _uiState.value
+    if (s.outcome == GameOutcome.PLAYING && s.vipHelicopter != null) {
+      soundEngine.startHelicopterSound()
+    }
+  }
+
+  fun openLevelDirectly(level: Int) {
+    val targetLevel = level.coerceAtLeast(1)
+    viewModelScope.launch {
+      val saved = prefsRepo.progressFlow.first()
+      if (saved.currentLevel < targetLevel) {
+        prefsRepo.saveCurrentLevel(targetLevel)
+      }
+      if (targetLevel >= 2 && saved.boardBoosters <= 0) {
+        prefsRepo.setBoosterCount(board = 1)
+      }
+      if (targetLevel >= 3 && saved.refreshBoosters <= 0) {
+        prefsRepo.setBoosterCount(refresh = 1)
+      }
+      if (targetLevel >= 5 && saved.vipBoosters <= 0) {
+        prefsRepo.setBoosterCount(vip = 1)
+        _uiState.update { it.copy(vipBoosters = it.vipBoosters.coerceAtLeast(1)) }
+      }
+    }
+    startLevel(targetLevel)
   }
 
   fun restartLevel() {
@@ -1958,6 +2543,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     } else if (state.levelNumber == 2 && state.outcome == GameOutcome.WON && !state.showRefreshUnlockedPopup) {
       soundEngine.playUnlock()
       _uiState.update { it.copy(showRefreshUnlockedPopup = true) }
+    } else if (state.levelNumber == 3 && state.outcome == GameOutcome.WON && !state.showMysteryTruckUnlockedPopup) {
+      soundEngine.playUnlock()
+      _uiState.update { it.copy(showMysteryTruckUnlockedPopup = true) }
+    } else if (state.levelNumber == 4 && state.outcome == GameOutcome.WON && !state.showRemoveUnlockedPopup) {
+      soundEngine.playUnlock()
+      _uiState.update { it.copy(showRemoveUnlockedPopup = true) }
     } else {
       startLevel(state.levelNumber + 1)
     }
@@ -1972,9 +2563,39 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       _uiState.update { it.copy(showBoardUnlockedPopup = true) }
     } else if (state.levelNumber == 2 && state.outcome == GameOutcome.WON && !state.showRefreshUnlockedPopup) {
       _uiState.update { it.copy(showRefreshUnlockedPopup = true) }
+    } else if (state.levelNumber == 3 && state.outcome == GameOutcome.WON && !state.showMysteryTruckUnlockedPopup) {
+      _uiState.update { it.copy(showMysteryTruckUnlockedPopup = true) }
+    } else if (state.levelNumber == 4 && state.outcome == GameOutcome.WON && !state.showRemoveUnlockedPopup) {
+      _uiState.update { it.copy(showRemoveUnlockedPopup = true) }
     } else {
       startLevel(state.levelNumber + 1)
     }
+  }
+
+  fun confirmRemoveUnlockedAndStartNextLevel() {
+    soundEngine.playClick()
+    soundEngine.playLockOpen()
+    val currentVip = _progress.value.vipBoosters
+    val grantedVip = currentVip.coerceAtLeast(1)
+    if (currentVip <= 0) {
+      _progress.value = _progress.value.copy(vipBoosters = grantedVip)
+      viewModelScope.launch { prefsRepo.setBoosterCount(vip = grantedVip) }
+    }
+    val nextLvl = (_uiState.value.levelNumber + 1).coerceAtLeast(5)
+    startLevel(nextLvl)
+    _uiState.update { state ->
+      state.copy(
+        vipBoosters = state.vipBoosters.coerceAtLeast(grantedVip),
+        showVipBoosterHand = true,
+      )
+    }
+  }
+
+  fun confirmMysteryTruckUnlockedAndStartNextLevel() {
+    soundEngine.playClick()
+    soundEngine.playLockOpen()
+    val nextLvl = (_uiState.value.levelNumber + 1).coerceAtLeast(4)
+    startLevel(nextLvl)
   }
 
   fun confirmRefreshUnlockedAndStartNextLevel() {
@@ -2004,23 +2625,40 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val nextLvl = (_uiState.value.levelNumber + 1).coerceAtLeast(2)
     startLevel(nextLvl)
 
-    // Immediately pull a matching clear bus from the grid into the first waiting slot so it stands ready to board
+    // Pre-park one 24-capacity bus matching a round-track passenger color in the first parking slot
     _uiState.update { state ->
       val freeSlotIdx = state.slots.indexOfFirst { it.unlocked && it.occupantVehicleId == null }
       val lotVehicles = state.vehicles.filter { it.stage == VehicleStage.IN_LOT }
-      val ringColors =
+      val ringCounts =
         state.passengers
           .asSequence()
           .filter { it.segment == ConveyorSegment.RING }
-          .map { it.color }
-          .toSet()
+          .groupingBy { it.color }
+          .eachCount()
+      val ringColors = ringCounts.keys
       val trackColors = state.passengers.asSequence().map { it.color }.toSet()
 
       val chosenBus =
         if (freeSlotIdx >= 0) {
           lotVehicles.firstOrNull { v ->
-            v.color in ringColors && CollisionEngine.checkPath(v, lotVehicles, state.gridCols, state.gridRows).isClear
+            v.capacity == 24 &&
+              (ringCounts[v.color] ?: 0) >= 24 &&
+              CollisionEngine.checkPath(v, lotVehicles, state.gridCols, state.gridRows).isClear
           }
+            ?: lotVehicles.firstOrNull { v ->
+              v.capacity == 24 && (ringCounts[v.color] ?: 0) >= 24
+            }
+            ?: lotVehicles.firstOrNull { v ->
+              v.capacity == 24 &&
+                v.color in ringColors &&
+                CollisionEngine.checkPath(v, lotVehicles, state.gridCols, state.gridRows).isClear
+            }
+            ?: lotVehicles.firstOrNull { v ->
+              v.capacity == 24 && v.color in ringColors
+            }
+            ?: lotVehicles.firstOrNull { v ->
+              v.color in ringColors && CollisionEngine.checkPath(v, lotVehicles, state.gridCols, state.gridRows).isClear
+            }
             ?: lotVehicles.firstOrNull { v ->
               v.color in trackColors && CollisionEngine.checkPath(v, lotVehicles, state.gridCols, state.gridRows).isClear
             }
@@ -2038,13 +2676,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
           state.vehicles.map { v ->
             if (v.id == chosenBus.id) {
               v.copy(
-                stage = VehicleStage.DRIVING_TO_SLOT,
+                stage = VehicleStage.PARKED,
                 slotIndex = freeSlotIdx,
-                startX = v.x,
-                startY = v.y,
-                targetX = v.x,
-                targetY = v.y,
-                animProgress = 0f,
+                animProgress = 1f,
+                roofOpenProgress = 1f,
+                boardedCount = 0,
+                reservedCount = 0,
               )
             } else {
               v
@@ -2091,6 +2728,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       soundEngine.playClick()
     } else {
       soundEngine.playClick()
+      soundEngine.stopHelicopterSound()
       soundEngine.soundEnabled = false
     }
     viewModelScope.launch { prefsRepo.setSoundEnabled(enabled) }
@@ -2207,8 +2845,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     if (isOrthographicLot) {
       val spanX = gridCols.toFloat().coerceAtLeast(4f)
       val spanY = gridRows.toFloat().coerceAtLeast(4f)
-      val cellByW = (w * 0.80f) / spanX
-      val cellByH = (lotH * 0.84f) / spanY
+      val fillW = if (gridCols == 12 && gridRows == 13) 0.86f else 0.80f
+      val fillH = if (gridCols == 12 && gridRows == 13) 0.88f else 0.84f
+      val cellByW = (w * fillW) / spanX
+      val cellByH = (lotH * fillH) / spanY
       val cellDp = min(cellByW, cellByH).coerceIn(14f, 44f)
       val centerX = w * 0.495f
       val centerY = lotTop + lotH * 0.515f

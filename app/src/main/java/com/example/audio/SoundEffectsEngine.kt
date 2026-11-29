@@ -46,9 +46,19 @@ class SoundEffectsEngine(context: Context) {
         )
         .build()
         .apply {
-          setOnLoadCompleteListener { _, sampleId, status ->
+          setOnLoadCompleteListener { pool, sampleId, status ->
             if (status == 0) {
               loadedSoundIds.add(sampleId)
+              if (sampleId == helicopterFlyId && pendingHelicopterLoop && soundEnabled && helicopterStreamId == 0) {
+                try {
+                  helicopterStreamId = pool.play(helicopterFlyId, 0.92f, 0.92f, 2, -1, 1.0f)
+                  if (helicopterStreamId != 0) {
+                    pendingHelicopterLoop = false
+                  }
+                } catch (_: Throwable) {
+                  // Ignore audio playback errors gracefully in constrained environments
+                }
+              }
             }
           }
         }
@@ -63,15 +73,19 @@ class SoundEffectsEngine(context: Context) {
   private val busFullId = loadRaw(context, R.raw.sfx_bus_full)
   private val busCollisionId = loadRaw(context, R.raw.sfx_bus_collision)
   private val levelWinId = loadRaw(context, R.raw.sfx_level_win)
+  private val levelApplauseId = loadRaw(context, R.raw.sfx_level_applause)
   private val unlockId = busFullId
   private val lockOpenId = loadRaw(context, R.raw.sfx_lock_open)
   private val levelLoseId = loadRaw(context, R.raw.sfx_level_lose)
+  private val helicopterFlyId = loadRaw(context, R.raw.sfx_helicopter_fly)
 
   private val passengerStepIntervalMs: Long = resolvePassengerStepMs(context)
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val passengerSitChannel = Channel<Unit>(capacity = 32)
   @Volatile private var lastPassengerStreamId: Int = 0
   @Volatile private var lastPassengerPlayTimeMs: Long = 0L
+  @Volatile private var helicopterStreamId: Int = 0
+  @Volatile private var pendingHelicopterLoop: Boolean = false
 
   init {
     scope.launch {
@@ -187,9 +201,46 @@ class SoundEffectsEngine(context: Context) {
     vibrate(70L)
   }
 
+  fun playApplause() {
+    playSample(levelApplauseId, volume = 0.92f)
+  }
+
   fun playLose() {
     playSample(levelLoseId, volume = 0.92f)
     vibrate(90L)
+  }
+
+  fun startHelicopterSound() {
+    if (!soundEnabled || helicopterFlyId == 0) return
+    val pool = soundPool ?: return
+    pendingHelicopterLoop = true
+    try {
+      val prev = helicopterStreamId
+      if (prev != 0) {
+        pool.stop(prev)
+        helicopterStreamId = 0
+      }
+      val stream = pool.play(helicopterFlyId, 0.92f, 0.92f, 2, -1, 1.0f)
+      helicopterStreamId = stream
+      if (stream != 0) {
+        pendingHelicopterLoop = false
+      }
+    } catch (_: Throwable) {
+      // Ignore audio playback errors gracefully in constrained or headless environments
+    }
+  }
+
+  fun stopHelicopterSound() {
+    pendingHelicopterLoop = false
+    val streamId = helicopterStreamId
+    helicopterStreamId = 0
+    if (streamId == 0) return
+    val pool = soundPool ?: return
+    try {
+      pool.stop(streamId)
+    } catch (_: Throwable) {
+      // Ignore audio playback errors gracefully in constrained or headless environments
+    }
   }
 
   fun vibrate(durationMs: Long) {
@@ -209,6 +260,7 @@ class SoundEffectsEngine(context: Context) {
   }
 
   fun release() {
+    stopHelicopterSound()
     passengerSitChannel.close()
     scope.cancel()
     try {

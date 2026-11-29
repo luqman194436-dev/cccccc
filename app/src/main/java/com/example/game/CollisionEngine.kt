@@ -34,11 +34,11 @@ object CollisionEngine {
     cy: Float,
     lengthInCells: Float,
     widthInCells: Float,
-    direction: Direction,
+    angleDeg: Float,
     shrinkMargin: Float = 0.04f,
     shrinkWidthMargin: Float = 0.13f,
   ): OrientedBox {
-    val angle = direction.angleRad
+    val angle = (angleDeg * kotlin.math.PI / 180.0).toFloat()
     return OrientedBox(
       cx = cx,
       cy = cy,
@@ -49,13 +49,32 @@ object CollisionEngine {
     )
   }
 
+  fun boxFor(
+    cx: Float,
+    cy: Float,
+    lengthInCells: Float,
+    widthInCells: Float,
+    direction: Direction,
+    shrinkMargin: Float = 0.04f,
+    shrinkWidthMargin: Float = 0.13f,
+  ): OrientedBox =
+    boxFor(
+      cx = cx,
+      cy = cy,
+      lengthInCells = lengthInCells,
+      widthInCells = widthInCells,
+      angleDeg = direction.angleDeg,
+      shrinkMargin = shrinkMargin,
+      shrinkWidthMargin = shrinkWidthMargin,
+    )
+
   fun boxForVehicle(v: VehicleEntity, cx: Float = v.x, cy: Float = v.y): OrientedBox {
     return boxFor(
       cx = cx,
       cy = cy,
       lengthInCells = v.lengthInCells,
       widthInCells = v.widthInCells,
-      direction = v.direction,
+      angleDeg = v.effectiveAngleDeg,
     )
   }
 
@@ -63,42 +82,30 @@ object CollisionEngine {
     // Quick bounding radius check
     val rA = a.halfL + a.halfW
     val rB = b.halfL + b.halfW
-    val dx = a.cx - b.cx
-    val dy = a.cy - b.cy
+    val dx = b.cx - a.cx
+    val dy = b.cy - a.cy
     if (dx * dx + dy * dy > (rA + rB) * (rA + rB)) return false
 
-    val cornersA = a.corners()
-    val cornersB = b.corners()
+    val uAx = a.cosA
+    val uAy = a.sinA
+    val vAx = -a.sinA
+    val vAy = a.cosA
 
-    val axes =
-      arrayOf(
-        Pair(a.cosA, a.sinA),
-        Pair(-a.sinA, a.cosA),
-        Pair(b.cosA, b.sinA),
-        Pair(-b.sinA, b.cosA),
-      )
+    val uBx = b.cosA
+    val uBy = b.sinA
+    val vBx = -b.sinA
+    val vBy = b.cosA
 
-    for ((ax, ay) in axes) {
-      var minA = Float.POSITIVE_INFINITY
-      var maxA = Float.NEGATIVE_INFINITY
-      for ((px, py) in cornersA) {
-        val proj = px * ax + py * ay
-        if (proj < minA) minA = proj
-        if (proj > maxA) maxA = proj
-      }
+    val ruu = abs(uAx * uBx + uAy * uBy)
+    val ruv = abs(uAx * vBx + uAy * vBy)
+    val rvu = abs(vAx * uBx + vAy * uBy)
+    val rvv = abs(vAx * vBx + vAy * vBy)
 
-      var minB = Float.POSITIVE_INFINITY
-      var maxB = Float.NEGATIVE_INFINITY
-      for ((px, py) in cornersB) {
-        val proj = px * ax + py * ay
-        if (proj < minB) minB = proj
-        if (proj > maxB) maxB = proj
-      }
+    if (abs(dx * uAx + dy * uAy) >= a.halfL + b.halfL * ruu + b.halfW * ruv) return false
+    if (abs(dx * vAx + dy * vAy) >= a.halfW + b.halfL * rvu + b.halfW * rvv) return false
+    if (abs(dx * uBx + dy * uBy) >= b.halfL + a.halfL * ruu + a.halfW * rvu) return false
+    if (abs(dx * vBx + dy * vBy) >= b.halfW + a.halfL * ruv + a.halfW * rvv) return false
 
-      if (maxA <= minB || maxB <= minA) {
-        return false
-      }
-    }
     return true
   }
 
@@ -120,8 +127,8 @@ object CollisionEngine {
     var lastClearDist = 0f
 
     while (dist <= maxDist) {
-      val nx = vehicle.x + vehicle.direction.dx * dist
-      val ny = vehicle.y + vehicle.direction.dy * dist
+      val nx = vehicle.x + vehicle.effectiveDx * dist
+      val ny = vehicle.y + vehicle.effectiveDy * dist
       val sweptBox = boxForVehicle(vehicle, nx, ny)
 
       for (other in othersInLot) {
@@ -190,8 +197,8 @@ object CollisionEngine {
       var dist = step
       var mask = 0L
       while (dist <= maxDist) {
-        val nx = v.x + v.direction.dx * dist
-        val ny = v.y + v.direction.dy * dist
+        val nx = v.x + v.effectiveDx * dist
+        val ny = v.y + v.effectiveDy * dist
         val sweptBox = boxForVehicle(v, nx, ny)
         for (j in 0 until n) {
           if (i == j) continue
@@ -314,8 +321,8 @@ object CollisionEngine {
   fun pointHitsVehicle(px: Float, py: Float, v: VehicleEntity, extraPadding: Float = 0.08f): Boolean {
     val dx = px - v.x
     val dy = py - v.y
-    val cosA = cos(-v.direction.angleRad)
-    val sinA = sin(-v.direction.angleRad)
+    val cosA = cos(-v.effectiveAngleRad)
+    val sinA = sin(-v.effectiveAngleRad)
     val localX = dx * cosA - dy * sinA
     val localY = dx * sinA + dy * cosA
     return abs(localX) <= (v.lengthInCells * 0.5f + extraPadding) &&

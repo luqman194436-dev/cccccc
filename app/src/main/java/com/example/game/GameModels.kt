@@ -159,11 +159,29 @@ enum class VehicleStage {
   IN_LOT,
   SHUFFLING,
   SPAWNING_FROM_TUNNEL,
+  VIP_AIRLIFT,
   EXITING_LOT,
   DRIVING_TO_SLOT,
   PARKED,
   DEPARTING_FULL,
 }
+
+enum class VipHeliPhase {
+  APPROACHING_BUS,
+  HOVER_GRABBING,
+  CARRYING_TO_VIP,
+  FLYING_AWAY,
+}
+
+data class VipHelicopterState(
+  val targetVehicleId: Int,
+  val phase: VipHeliPhase,
+  val phaseProgress: Float = 0f,
+  val rotorTimerSec: Float = 0f,
+  val busStartX: Float,
+  val busStartY: Float,
+  val targetSlotIndex: Int = 0,
+)
 
 data class VehicleSpec(
   val x: Float,
@@ -171,6 +189,10 @@ data class VehicleSpec(
   val color: VehicleColor,
   val direction: Direction,
   val capacity: Int,
+  val customAngleDeg: Float? = null,
+  val isMystery: Boolean = false,
+  val lengthOverrideCells: Float? = null,
+  val widthOverrideCells: Float? = null,
 )
 
 data class TunnelVehicleSpec(
@@ -197,6 +219,7 @@ data class LevelDefinition(
   val isTutorial: Boolean = false,
   val tutorialHintText: String? = null,
   val isOrthographicLot: Boolean = false,
+  val uprightMysteryGlyph: Boolean = true,
 )
 
 fun vehicleLengthForCapacity(capacity: Int): Float =
@@ -238,12 +261,29 @@ data class VehicleEntity(
   val shuffleMidAngleDeg: Float = direction.angleDeg,
   val shuffleLiftOffset: Float = 0f,
   val shuffleRenderAngleDeg: Float? = null,
+  val exitOrder: Int = 0,
+  val customAngleDeg: Float? = null,
+  val isMystery: Boolean = false,
+  val lengthOverrideCells: Float? = null,
+  val widthOverrideCells: Float? = null,
 ) {
   val lengthInCells: Float
-    get() = vehicleLengthForCapacity(capacity)
+    get() = lengthOverrideCells ?: vehicleLengthForCapacity(capacity)
 
   val widthInCells: Float
-    get() = 0.84f
+    get() = widthOverrideCells ?: 0.84f
+
+  val effectiveAngleDeg: Float
+    get() = customAngleDeg ?: direction.angleDeg
+
+  val effectiveAngleRad: Float
+    get() = (effectiveAngleDeg * PI / 180.0).toFloat()
+
+  val effectiveDx: Float
+    get() = if (customAngleDeg != null) kotlin.math.cos(effectiveAngleRad) else direction.dx
+
+  val effectiveDy: Float
+    get() = if (customAngleDeg != null) kotlin.math.sin(effectiveAngleRad) else direction.dy
 }
 
 data class TunnelState(
@@ -332,8 +372,8 @@ enum class BoosterType(
     costCoins = 200,
   ),
   VIP_SLOT(
-    title = "VIP Parking Slot",
-    description = "Unlocks an extra parking slot immediately so more buses can wait to board.",
+    title = "VIP Helicopter",
+    description = "Air-lifts any bus to the VIP stand and boards matching passengers from the center loop.",
     costCoins = 200,
   ),
 }
@@ -350,6 +390,7 @@ data class GameUiState(
   val gridCols: Int = 5,
   val gridRows: Int = 5,
   val isOrthographicLot: Boolean = false,
+  val uprightMysteryGlyph: Boolean = true,
   val vehicles: List<VehicleEntity> = emptyList(),
   val tunnels: List<TunnelState> = emptyList(),
   val slots: List<WaitingSlotState> = emptyList(),
@@ -389,7 +430,12 @@ data class GameUiState(
   val passengerHeightScale: Float = 1.0f,
   val showBoardUnlockedPopup: Boolean = false,
   val showRefreshUnlockedPopup: Boolean = false,
+  val showMysteryTruckUnlockedPopup: Boolean = false,
+  val showRemoveUnlockedPopup: Boolean = false,
   val showBoardBoosterHand: Boolean = false,
   val showRefreshBoosterHand: Boolean = false,
+  val showVipBoosterHand: Boolean = false,
   val isShuffling: Boolean = false,
+  val isVipSelectionActive: Boolean = false,
+  val vipHelicopter: VipHelicopterState? = null,
 )

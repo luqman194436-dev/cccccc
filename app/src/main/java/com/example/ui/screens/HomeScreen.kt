@@ -189,41 +189,41 @@ fun HomeScreen(
     val busAspect = 1688f / 932f
     val busWidthPx = renderedBgW * 0.43f
     val busHeightPx = busWidthPx / busAspect
-    val busBaseCenterX = bgOffsetX + renderedBgW * 0.545f
-    // Road asphalt spans ny = 0.752..0.870 with center line at 0.805; tires rest cleanly at 0.842
-    val tireBottomY = bgOffsetY + renderedBgH * 0.842f
+    val busBaseCenterX = bgOffsetX + renderedBgW * 0.556f
+    // Park bus in the curb-side road lane (ny = 0.752..0.820) leaving open road below the headlights
+    val tireBottomY = bgOffsetY + renderedBgH * 0.820f
     val busBaseLeftPx = busBaseCenterX - busWidthPx * 0.5f
     val busTopPx = tireBottomY - busHeightPx * 0.962f
 
-    // 4 matching pink 3D passengers standing in a neat ordered single-file line at the bus stop
+    // 4 matching pink 3D passengers standing in a neat ordered single-file line clear of the bus front
     val pinkWaveSheet = ImageBitmap.imageResource(id = R.drawable.home_pink_passenger_sheet)
     val pinkBoardingSheet = ImageBitmap.imageResource(id = R.drawable.home_pink_boarding_sheet)
     val waitingGuests =
       remember {
         listOf(
           HomeWaitingGuest(
-            homeNx = 0.318f,
+            homeNx = 0.296f,
             homeNy = 0.746f,
             boardOrder = 0,
             seatWindowCenterX = 0.841f,
             phaseOffset = 0.00f,
           ),
           HomeWaitingGuest(
-            homeNx = 0.275f,
+            homeNx = 0.258f,
             homeNy = 0.746f,
             boardOrder = 1,
             seatWindowCenterX = 0.690f,
             phaseOffset = 0.25f,
           ),
           HomeWaitingGuest(
-            homeNx = 0.232f,
+            homeNx = 0.220f,
             homeNy = 0.746f,
             boardOrder = 2,
             seatWindowCenterX = 0.535f,
             phaseOffset = 0.50f,
           ),
           HomeWaitingGuest(
-            homeNx = 0.189f,
+            homeNx = 0.182f,
             homeNy = 0.746f,
             boardOrder = 3,
             seatWindowCenterX = 0.376f,
@@ -250,7 +250,7 @@ fun HomeScreen(
     val guitaristAspect = 703f / 999f
     val guitaristHeightPx = renderedBgH * 0.092f
     val guitaristWidthPx = guitaristHeightPx * guitaristAspect
-    val guitaristCenterX = bgOffsetX + renderedBgW * 0.795f
+    val guitaristCenterX = bgOffsetX + renderedBgW * 0.806f
     // Sidewalk spans ny = 0.715..0.750; feet stand squarely at 0.740 right in front of the flowerpots
     val guitaristFeetY = bgOffsetY + renderedBgH * 0.740f
     val guitaristLeftPx = guitaristCenterX - guitaristWidthPx * 0.5f
@@ -369,14 +369,17 @@ fun HomeScreen(
         0f
       }
 
-    val guestHeightPx = renderedBgH * 0.076f
-    val queueFrontX = bgOffsetX + renderedBgW * 0.318f
-    val queueStepX = renderedBgW * 0.043f
+    val guestHeightPx = renderedBgH * 0.072f
+    val queueFrontX = bgOffsetX + renderedBgW * 0.296f
+    val queueStepX = renderedBgW * 0.038f
     val queueBaseY = bgOffsetY + renderedBgH * 0.746f
-    val busDoorX = busBaseLeftPx + busWidthPx * 0.225f
-    val busDoorY = tireBottomY - busHeightPx * 0.025f
-    val busCabinEntryX = busBaseLeftPx + busWidthPx * 0.285f
-    val busCabinEntryY = busTopPx + busHeightPx * 0.58f
+    val roadCornerX = busBaseLeftPx - renderedBgW * 0.039f
+    val roadWalkY = bgOffsetY + renderedBgH * 0.864f
+    val roadDoorApproachX = busBaseLeftPx + busWidthPx * 0.149f
+    val busDoorX = busBaseLeftPx + busWidthPx * 0.268f
+    val busDoorY = tireBottomY + busHeightPx * 0.030f
+    val busCabinEntryX = busBaseLeftPx + busWidthPx * 0.278f
+    val busCabinEntryY = busTopPx + busHeightPx * 0.610f
     val winTop = busTopPx + busHeightPx * 0.314f
     val winBottom = busTopPx + busHeightPx * 0.544f
     val winHeightPx = winBottom - winTop
@@ -388,6 +391,7 @@ fun HomeScreen(
       val curX: Float,
       val curY: Float,
       val scale: Float,
+      val alpha: Float,
       val localP: Float,
       val frameIdx: Int,
       val isInsideBusWindow: Boolean,
@@ -412,6 +416,7 @@ fun HomeScreen(
               curX = startX,
               curY = startY,
               scale = 1f,
+              alpha = 1f,
               localP = 0f,
               frameIdx = -1,
               isInsideBusWindow = false,
@@ -439,6 +444,7 @@ fun HomeScreen(
               curX = queueX,
               curY = queueBaseY - stepBounce,
               scale = 1f,
+              alpha = 1f,
               localP = 0f,
               frameIdx = stepFrame,
               isInsideBusWindow = false,
@@ -446,15 +452,38 @@ fun HomeScreen(
             )
           }
           localP <= 0.54f -> {
-            // 1. Walk from the front of the queue straight to the bus door (frames 0..6)
+            // 1. Step off sidewalk clear of the front bumper/headlight, walk along road to cab door (frames 0..6)
             val walkP = (localP / 0.54f).coerceIn(0f, 1f)
-            val strideBounce = abs(sin(walkP * 4f * PI.toFloat())) * guestHeightPx * 0.025f
+            val strideBounce = abs(sin(walkP * 4f * PI.toFloat())) * guestHeightPx * 0.022f
             val walkFrame = ((walkP * 14f).toInt()) % 7
+            val (walkX, walkY) =
+              when {
+                walkP <= 0.38f -> {
+                  val u = walkP / 0.38f
+                  val yEase = u * u * (3f - 2f * u) * 0.30f + u * 0.70f
+                  (queueFrontX + (roadCornerX - queueFrontX) * u) to
+                    (queueBaseY + (roadWalkY - queueBaseY) * yEase)
+                }
+                walkP <= 0.76f -> {
+                  val u = (walkP - 0.38f) / 0.38f
+                  (roadCornerX + (roadDoorApproachX - roadCornerX) * u) to
+                    (roadWalkY - renderedBgH * 0.002f * u)
+                }
+                else -> {
+                  val u = (walkP - 0.76f) / 0.24f
+                  val easeUp = u * u * (3f - 2f * u)
+                  val startRoadY = roadWalkY - renderedBgH * 0.002f
+                  (roadDoorApproachX + (busDoorX - roadDoorApproachX) * u) to
+                    (startRoadY + (busDoorY - startRoadY) * easeUp)
+                }
+              }
+            val walkScale = 1f - 0.14f * (walkP / 0.40f).coerceIn(0f, 1f)
             ComputedGuestRender(
               guest = guest,
-              curX = queueFrontX + (busDoorX - queueFrontX) * walkP,
-              curY = queueBaseY + (busDoorY - queueBaseY) * walkP - strideBounce,
-              scale = 1f - 0.08f * walkP,
+              curX = walkX,
+              curY = walkY - strideBounce,
+              scale = walkScale,
+              alpha = 1f,
               localP = localP,
               frameIdx = walkFrame,
               isInsideBusWindow = false,
@@ -465,28 +494,32 @@ fun HomeScreen(
             // 2. Step & turn smoothly up into the bus doorway (frames 7..9)
             val turnP = ((localP - 0.54f) / 0.16f).coerceIn(0f, 1f)
             val turnFrame = 7 + (turnP * 2.99f).toInt().coerceIn(0, 2)
+            val doorFadeAlpha = (1f - ((turnP - 0.62f).coerceAtLeast(0f) / 0.38f)).coerceIn(0f, 1f)
             ComputedGuestRender(
               guest = guest,
               curX = busDoorX + (busCabinEntryX - busDoorX) * turnP,
               curY = busDoorY + (busCabinEntryY - busDoorY) * turnP,
-              scale = 0.92f - (0.92f - seatedScale * 1.08f) * turnP,
+              scale = 0.86f - (0.86f - seatedScale * 1.05f) * turnP,
+              alpha = doorFadeAlpha,
               localP = localP,
               frameIdx = turnFrame,
               isInsideBusWindow = false,
-              drawInFrontOfBus = turnP < 0.55f,
+              drawInFrontOfBus = true,
             )
           }
           localP <= 0.88f -> {
             // 3. Move inside the bus cabin to assigned window seat and sit down (frames 10..12)
             val sitP = ((localP - 0.70f) / 0.18f).coerceIn(0f, 1f)
             val easedSit = sitP * sitP * (3f - 2f * sitP)
-            val entryWindowX = busLeftPx + busWidthPx * 0.305f
+            val entryWindowX = busLeftPx + busWidthPx * 0.312f
             val sitFrame = 10 + (sitP * 2.99f).toInt().coerceIn(0, 2)
+            val winFadeAlpha = (sitP / 0.22f).coerceIn(0f, 1f)
             ComputedGuestRender(
               guest = guest,
               curX = entryWindowX + (winX - entryWindowX) * easedSit,
               curY = windowSeatBottomY + (1f - easedSit) * (winHeightPx * 0.10f),
-              scale = seatedScale * (1.08f - 0.08f * easedSit),
+              scale = seatedScale * (1.06f - 0.06f * easedSit),
+              alpha = winFadeAlpha,
               localP = localP,
               frameIdx = sitFrame,
               isInsideBusWindow = true,
@@ -502,6 +535,7 @@ fun HomeScreen(
               curX = winX,
               curY = windowSeatBottomY,
               scale = seatedScale,
+              alpha = 1f,
               localP = localP,
               frameIdx = seatedFrame,
               isInsideBusWindow = true,
@@ -539,7 +573,7 @@ fun HomeScreen(
           feetY = cg.curY,
           guestHeightPx = guestHeightPx,
           scale = cg.scale,
-          alpha = 1f,
+          alpha = cg.alpha,
           idleWavePhase = musicNotePhase,
           boardingFrameIdx = cg.frameIdx,
           pinkWaveSheet = pinkWaveSheet,
@@ -633,7 +667,7 @@ fun HomeScreen(
               feetY = cg.curY + busBounceTotalPx,
               guestHeightPx = guestHeightPx,
               scale = cg.scale,
-              alpha = 1f,
+              alpha = cg.alpha,
               idleWavePhase = musicNotePhase,
               boardingFrameIdx = cg.frameIdx,
               pinkWaveSheet = pinkWaveSheet,
@@ -664,7 +698,7 @@ fun HomeScreen(
           feetY = cg.curY,
           guestHeightPx = guestHeightPx,
           scale = cg.scale,
-          alpha = 1f,
+          alpha = cg.alpha,
           idleWavePhase = musicNotePhase,
           boardingFrameIdx = cg.frameIdx,
           pinkWaveSheet = pinkWaveSheet,
