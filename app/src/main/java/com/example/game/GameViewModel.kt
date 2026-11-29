@@ -43,6 +43,23 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   private var loseGraceTimer = 0f
   private var statusBannerTimer = 0f
   private var introRingFillComplete = false
+  private var introElapsedSec = 0f
+  private var introCommonSlideDist = 0f
+
+  private data class IntroRowSpec(
+    val rowGroupId: Int,
+    val branch: Int,
+    val targetFinalSegment: ConveyorSegment,
+    val targetFinalDistDp: Float,
+    val targetPathDist: Float,
+  )
+  private val introRowSpecs = mutableListOf<IntroRowSpec>()
+
+  companion object {
+    private const val INTRO_TOTAL_SEC = 3.5f
+    private const val INTRO_INITIAL_PAUSE_SEC = 0.35f
+  }
+
   private var armFeedLatched = false
   private var armFeedPreferRight = false
   private var laneGeometry = LaneGeometry(411f, 915f)
@@ -107,6 +124,28 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val oldGeom = laneGeometry
     val newGeom = LaneGeometry(widthDp, heightDp, _uiState.value.passengerSizeScale, targetShape)
     laneGeometry = newGeom
+
+    if (!introRingFillComplete && _uiState.value.passengers.isNotEmpty()) {
+      val currentLevelDef = LevelRepository.getLevel(_uiState.value.levelNumber)
+      buildIntroRowSpecs(currentLevelDef.passengerSequence, currentLevelDef.levelNumber)
+      val rawP = ((introElapsedSec - INTRO_INITIAL_PAUSE_SEC) / (INTRO_TOTAL_SEC - INTRO_INITIAL_PAUSE_SEC)).coerceIn(0f, 1f)
+      val easedP = rawP * rawP * (3f - 2f * rawP)
+      val specByRow = introRowSpecs.associateBy { it.rowGroupId }
+      _uiState.update { state ->
+        val updated =
+          state.passengers.map { p ->
+            val spec = specByRow[p.rowGroupId]
+            if (spec != null) {
+              val (seg, dist) = computeRowSegmentAndDist(spec, easedP, newGeom, introCommonSlideDist)
+              p.copy(segment = seg, distDp = dist, branch = spec.branch, isWalking = rawP > 0f)
+            } else {
+              p
+            }
+          }
+        state.copy(passengers = updated)
+      }
+      return
+    }
 
     // Rescale active conveyor positions proportionally while keeping queued arms behind the ring curb
     val oldLeftHold = (oldGeom.leftArmLenDp - oldGeom.armHoldStopOffsetDp).coerceAtLeast(0f)
@@ -175,7 +214,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     comboResetTimer = 0f
     loseGraceTimer = 0f
     statusBannerTimer = 0f
-    introRingFillComplete = true
+    introElapsedSec = 0f
+    introRingFillComplete = false
     armFeedLatched = false
     armFeedPreferRight = false
 
@@ -272,10 +312,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  private fun buildInitialConveyorPassengers(
-    sequence: List<VehicleColor>,
-    levelNumber: Int = 1,
-  ): List<ConveyorPassenger> {
+  private fun buildIntroRowSpecs(sequence: List<VehicleColor>, levelNumber: Int) {
+    introRowSpecs.clear()
     val geom = laneGeometry
     val rowStep = geom.rowSpacingDp
     val rows = sequence.chunked(4)
@@ -283,47 +321,148 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val ringRowCount = minOf(rows.size, maxRingRows)
     val ringPitch = if (ringRowCount > 0) geom.ringLenDp / ringRowCount else rowStep
     val overflowCount = (rows.size - ringRowCount).coerceAtLeast(0)
-    // Level 1 queues ALL overflow on LEFT_ARM only (RIGHT_ARM stays empty); Level 2+ splits BOTH arms evenly.
     val splitBothArmsEvenly = levelNumber >= 2
     val leftOverflowCount = if (levelNumber == 1) overflowCount else overflowCount.coerceAtMost(48)
     val leftHoldDist = (geom.leftArmLenDp - geom.armHoldStopOffsetDp).coerceAtLeast(0f)
     val rightHoldDist = (geom.rightArmLenDp - geom.armHoldStopOffsetDp).coerceAtLeast(0f)
+    val topArchLen = geom.forwardRingDistance(geom.leftEntryRingDistDp, geom.rightEntryRingDistDp)
 
-    val result = ArrayList<ConveyorPassenger>(sequence.size)
-    var qIdx = 0
     var leftRank = 0
     var rightRank = 0
 
     for (rowIdx in rows.indices) {
-      val rowColors = rows[rowIdx]
-      val (segment, distDp, branch) =
-        when {
-          rowIdx < ringRowCount -> {
-            // Evenly fill 100% of the center loop with zero seam gap at t = 0
-            val d = geom.wrapRing(geom.boardingGateCenterDp - rowIdx * ringPitch)
-            Triple(ConveyorSegment.RING, d, 0)
-          }
-          splitBothArmsEvenly -> {
-            val overflowIdx = rowIdx - ringRowCount
-            if (overflowIdx % 2 == 0) {
-              val d = leftHoldDist - (leftRank++) * rowStep
-              Triple(ConveyorSegment.LEFT_ARM, d, 0)
-            } else {
-              val d = rightHoldDist - (rightRank++) * rowStep
-              Triple(ConveyorSegment.RIGHT_ARM, d, 1)
-            }
-          }
-          rowIdx < ringRowCount + leftOverflowCount -> {
-            val rank = rowIdx - ringRowCount
-            val d = leftHoldDist - rank * rowStep
-            Triple(ConveyorSegment.LEFT_ARM, d, 0)
-          }
-          else -> {
-            val rank = rowIdx - (ringRowCount + leftOverflowCount)
-            val d = rightHoldDist - rank * rowStep
-            Triple(ConveyorSegment.RIGHT_ARM, d, 1)
-          }
+      if (rowIdx < ringRowCount) {
+        val finalRingDist = geom.wrapRing(geom.boardingGateCenterDp - rowIdx * ringPitch)
+        val distFromLeft = geom.forwardRingDistance(geom.leftEntryRingDistDp, finalRingDist)
+        if (distFromLeft < topArchLen) {
+          introRowSpecs.add(
+            IntroRowSpec(
+              rowGroupId = rowIdx,
+              branch = 0,
+              targetFinalSegment = ConveyorSegment.RING,
+              targetFinalDistDp = finalRingDist,
+              targetPathDist = geom.leftArmLenDp + distFromLeft,
+            )
+          )
+        } else {
+          val distFromRight = geom.forwardRingDistance(geom.rightEntryRingDistDp, finalRingDist)
+          introRowSpecs.add(
+            IntroRowSpec(
+              rowGroupId = rowIdx,
+              branch = 1,
+              targetFinalSegment = ConveyorSegment.RING,
+              targetFinalDistDp = finalRingDist,
+              targetPathDist = geom.rightArmLenDp + distFromRight,
+            )
+          )
         }
+      } else if (splitBothArmsEvenly) {
+        val overflowIdx = rowIdx - ringRowCount
+        if (overflowIdx % 2 == 0) {
+          val d = leftHoldDist - (leftRank++) * rowStep
+          introRowSpecs.add(
+            IntroRowSpec(
+              rowGroupId = rowIdx,
+              branch = 0,
+              targetFinalSegment = ConveyorSegment.LEFT_ARM,
+              targetFinalDistDp = d,
+              targetPathDist = d,
+            )
+          )
+        } else {
+          val d = rightHoldDist - (rightRank++) * rowStep
+          introRowSpecs.add(
+            IntroRowSpec(
+              rowGroupId = rowIdx,
+              branch = 1,
+              targetFinalSegment = ConveyorSegment.RIGHT_ARM,
+              targetFinalDistDp = d,
+              targetPathDist = d,
+            )
+          )
+        }
+      } else if (rowIdx < ringRowCount + leftOverflowCount) {
+        val rank = rowIdx - ringRowCount
+        val d = leftHoldDist - rank * rowStep
+        introRowSpecs.add(
+          IntroRowSpec(
+            rowGroupId = rowIdx,
+            branch = 0,
+            targetFinalSegment = ConveyorSegment.LEFT_ARM,
+            targetFinalDistDp = d,
+            targetPathDist = d,
+          )
+        )
+      } else {
+        val rank = rowIdx - (ringRowCount + leftOverflowCount)
+        val d = rightHoldDist - rank * rowStep
+        introRowSpecs.add(
+          IntroRowSpec(
+            rowGroupId = rowIdx,
+            branch = 1,
+            targetFinalSegment = ConveyorSegment.RIGHT_ARM,
+            targetFinalDistDp = d,
+            targetPathDist = d,
+          )
+        )
+      }
+    }
+
+    val maxTargetPathL = introRowSpecs.filter { it.branch == 0 }.maxOfOrNull { it.targetPathDist } ?: 0f
+    val maxTargetPathR = introRowSpecs.filter { it.branch == 1 }.maxOfOrNull { it.targetPathDist } ?: 0f
+    val slideDistL = maxTargetPathL + 2.0f * rowStep
+    val slideDistR = maxTargetPathR + 2.0f * rowStep
+    introCommonSlideDist = maxOf(slideDistL, slideDistR)
+  }
+
+  private fun computeRowSegmentAndDist(
+    spec: IntroRowSpec,
+    progress: Float,
+    geom: LaneGeometry,
+    slideDist: Float,
+  ): Pair<ConveyorSegment, Float> {
+    if (progress >= 1f) {
+      return spec.targetFinalSegment to spec.targetFinalDistDp
+    }
+    val curPathDist = spec.targetPathDist - (1f - progress) * slideDist
+    return if (spec.branch == 0) {
+      if (spec.targetFinalSegment == ConveyorSegment.RING && curPathDist > geom.leftArmLenDp) {
+        val ringDist = geom.wrapRing(geom.leftEntryRingDistDp + (curPathDist - geom.leftArmLenDp))
+        ConveyorSegment.RING to ringDist
+      } else {
+        ConveyorSegment.LEFT_ARM to curPathDist
+      }
+    } else {
+      if (spec.targetFinalSegment == ConveyorSegment.RING && curPathDist > geom.rightArmLenDp) {
+        val ringDist = geom.wrapRing(geom.rightEntryRingDistDp + (curPathDist - geom.rightArmLenDp))
+        ConveyorSegment.RING to ringDist
+      } else {
+        ConveyorSegment.RIGHT_ARM to curPathDist
+      }
+    }
+  }
+
+  private fun buildInitialConveyorPassengers(
+    sequence: List<VehicleColor>,
+    levelNumber: Int = 1,
+  ): List<ConveyorPassenger> {
+    buildIntroRowSpecs(sequence, levelNumber)
+    val geom = laneGeometry
+    val specByRow = introRowSpecs.associateBy { it.rowGroupId }
+    val rows = sequence.chunked(4)
+    val result = ArrayList<ConveyorPassenger>(sequence.size)
+    var qIdx = 0
+
+    for (rowIdx in rows.indices) {
+      val rowColors = rows[rowIdx]
+      val spec = specByRow[rowIdx]
+      val (segment, distDp) =
+        if (spec != null) {
+          computeRowSegmentAndDist(spec, progress = 0f, geom = geom, slideDist = introCommonSlideDist)
+        } else {
+          ConveyorSegment.LEFT_ARM to -50f
+        }
+      val branch = spec?.branch ?: 0
 
       for (col in rowColors.indices) {
         result.add(
@@ -337,7 +476,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             colInRow = col,
             segment = segment,
             distDp = distDp,
-            isWalking = segment == ConveyorSegment.RING,
+            isWalking = false,
           )
         )
       }
@@ -834,7 +973,49 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       if (state.isSpeedBoosted) conveyorSpeedDpPerSec * 3.0f else conveyorSpeedDpPerSec
     val moveStep = effectiveConveyorSpeed * dt
 
-    // 3a. Advance circular RING rows as synchronized 4-column rows
+    if (!introRingFillComplete) {
+      introElapsedSec += dt
+      val rawP =
+        ((introElapsedSec - INTRO_INITIAL_PAUSE_SEC) / (INTRO_TOTAL_SEC - INTRO_INITIAL_PAUSE_SEC))
+          .coerceIn(0f, 1f)
+      val easedP = rawP * rawP * (3f - 2f * rawP)
+      val specByRow = introRowSpecs.associateBy { it.rowGroupId }
+
+      if (introElapsedSec >= INTRO_TOTAL_SEC) {
+        introRingFillComplete = true
+        // Snap to exact final resting positions and enable normal walking animation on ring
+        for (idx in passengers.indices) {
+          val p = passengers[idx]
+          val spec = specByRow[p.rowGroupId]
+          if (spec != null) {
+            passengers[idx] =
+              p.copy(
+                segment = spec.targetFinalSegment,
+                distDp = spec.targetFinalDistDp,
+                branch = spec.branch,
+                isWalking = (spec.targetFinalSegment == ConveyorSegment.RING),
+              )
+          }
+        }
+      } else {
+        val walking = rawP > 0f
+        for (idx in passengers.indices) {
+          val p = passengers[idx]
+          val spec = specByRow[p.rowGroupId]
+          if (spec != null) {
+            val (seg, dist) = computeRowSegmentAndDist(spec, easedP, geom, introCommonSlideDist)
+            passengers[idx] =
+              p.copy(
+                segment = seg,
+                distDp = dist,
+                branch = spec.branch,
+                isWalking = walking,
+              )
+          }
+        }
+      }
+    } else {
+      // 3a. Advance circular RING rows as synchronized 4-column rows
     val ringByRow = LinkedHashMap<Int, MutableList<Int>>()
     for (idx in passengers.indices) {
       if (passengers[idx].segment == ConveyorSegment.RING) {
@@ -1250,6 +1431,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
+    }
 
     // 5. Update jumping passengers (0.30s arc to bus roof)
     val finishedJumps = mutableListOf<JumpingPassenger>()
@@ -1470,10 +1652,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             reachableArmRows.isNotEmpty() &&
               passengers.any { it.rowGroupId in reachableArmRows && it.color in parkedColors }
           if (!canArmReach) {
-            loseGraceTimer += dt
-            if (loseGraceTimer >= 0.65f) {
-              nextOutcome = GameOutcome.LOST
-              soundEngine.playLose()
+            if (!introRingFillComplete) {
+              loseGraceTimer = 0f
+            } else {
+              loseGraceTimer += dt
+              if (loseGraceTimer >= 0.65f) {
+                nextOutcome = GameOutcome.LOST
+                soundEngine.playLose()
+              }
             }
           } else {
             loseGraceTimer = 0f

@@ -278,4 +278,10 @@ class ExampleUnitTest {
       }
     }
   }
+
+  @Test
+  fun defaultLevel_is1() {
+    val progress = com.example.data.PlayerProgress()
+    assertEquals(1, progress.currentLevel)
+  }
 }
