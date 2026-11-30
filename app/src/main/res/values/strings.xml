@@ -17,7 +17,7 @@
     <string name="board_unlocked_card_desc">Board booster unlocked</string>
     <string name="board_unlocked_ok_button">OK</string>
     <string name="refresh_unlocked_card_desc">Refresh booster unlocked</string>
-    <string name="refresh_booster_desc">Shuffle truck positions.</string>
+    <string name="refresh_booster_desc">Shuffle truck colors.</string>
     <string name="mystery_truck_card_desc">Mystery Truck unlocked</string>
     <string name="mystery_truck_title">Mystery Truck</string>
     <string name="mystery_truck_unlocked_label">UNLOCKED!</string>
@@ -26,6 +26,7 @@
     <string name="remove_unlocked_card_desc">Remove booster unlocked</string>
     <string name="remove_unlocked_title">Remove</string>
     <string name="remove_unlocked_desc">Use a helicopter to move a truck\ninto the VIP buffer slot.</string>
+    <string name="remove_booster_desc">Use a helicopter to move a\ntruck into the VIP buffer slot.</string>
     <string name="remove_unlocked_ok_button">OK</string>
     <string name="shop_top_banner_desc">Shop banner</string>
     <string name="shop_close_desc">Close Shop</string>
@@ -93,4 +94,12 @@
     <string name="shop_coin_tile_25000_amount">25000</string>
     <string name="shop_coin_tile_50000_amount">50000</string>
     <string name="shop_coin_tile_100000_amount">100000</string>
+    <string name="settings_reset_progress_button">Reset Progress</string>
+    <string name="settings_reset_progress_desc">Reset progress to Level 1</string>
+    <string name="settings_select_level_button">Select Level</string>
+    <string name="settings_select_level_desc">Jump to any level</string>
+    <string name="select_level_title">Select Level</string>
+    <string name="select_level_go_button">GO</string>
+    <string name="select_level_input_label">Level number</string>
+    <string name="not_enough_coins_desc">Not enough coins</string>
 </resources>

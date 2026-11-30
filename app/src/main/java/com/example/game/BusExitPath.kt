@@ -135,13 +135,23 @@ internal fun buildBusExitPath(
   if (isOrthographicLot) {
     val spanX = gridCols.toFloat().coerceAtLeast(4f)
     val spanY = gridRows.toFloat().coerceAtLeast(4f)
-    val fillW = if (gridCols == 12 && gridRows == 13) 0.86f else 0.80f
-    val fillH = if (gridCols == 12 && gridRows == 13) 0.88f else 0.84f
+    val fillW =
+      when {
+        gridCols == 14 && gridRows == 16 -> 0.91f
+        gridCols == 12 && gridRows == 13 -> 0.86f
+        else -> 0.80f
+      }
+    val fillH =
+      when {
+        gridCols == 14 && gridRows == 16 -> 0.965f
+        gridCols == 12 && gridRows == 13 -> 0.88f
+        else -> 0.84f
+      }
     val cellByW = (safeW * fillW) / spanX
     val cellByH = (lotH * fillH) / spanY
     cellPx = min(cellByW, cellByH).coerceIn(14f * density, 44f * density)
-    val centerX = safeW * 0.495f
-    val centerY = lotTop + lotH * 0.515f
+    val centerX = safeW * (if (gridCols == 14 && gridRows == 16) 0.493f else 0.495f)
+    val centerY = lotTop + lotH * (if (gridCols == 14 && gridRows == 16) 0.484f else 0.515f)
     val du = vehicle.startX - gridCols * 0.5f
     val dv = vehicle.startY - gridRows * 0.5f
     startPt = Offset(centerX + du * cellPx, centerY + dv * cellPx)
