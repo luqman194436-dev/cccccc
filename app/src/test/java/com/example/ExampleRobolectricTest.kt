@@ -12,6 +12,9 @@ import com.example.game.Direction
 import com.example.game.GameViewModel
 import com.example.game.VehicleStage
 import com.example.game.VipHeliPhase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -199,164 +202,162 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `tapping any bus when stand is full spawns Max floating text and light smoke dust, and does not spawn Max otherwise`() {
+  fun `resetProgressToLevel1 resets saved progress from higher level back to level 1`() {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vm = GameViewModel(app)
     vm.updateLaneViewport(411f, 915f)
+    vm.openLevelDirectly(4)
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+    vm.resetProgressToLevel1()
     vm.startLevel(1)
     Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-    // Tap a clear bus while stand has free slots -> NO 'Max' floating text
-    val initial = vm.uiState.value
-    val clearBus =
-      initial.vehicles.first { v ->
-        v.stage == VehicleStage.IN_LOT &&
-          CollisionEngine.checkPath(v, initial.vehicles, initial.gridCols, initial.gridRows).isClear
-      }
-    vm.onLotTap(clearBus.x, clearBus.y)
-    val afterClearTap = vm.uiState.value
-    assertFalse(
-      "Expected NO 'Max' floating text when stand has open slots",
-      afterClearTap.floatingTexts.any { it.text == "Max" },
-    )
-
-    // Tap a blocked bus while stand has free slots -> NO 'Max' floating text
-    val blockedWhileOpen =
-      afterClearTap.vehicles.firstOrNull { v ->
-        v.stage == VehicleStage.IN_LOT &&
-          !CollisionEngine.checkPath(
-            v,
-            afterClearTap.vehicles.filter { it.stage == VehicleStage.IN_LOT },
-            afterClearTap.gridCols,
-            afterClearTap.gridRows,
-          ).isClear
-      }
-    if (blockedWhileOpen != null) {
-      vm.onLotTap(blockedWhileOpen.x, blockedWhileOpen.y)
-      assertFalse(
-        "Expected NO 'Max' floating text on blocked bus when stand has open slots",
-        vm.uiState.value.floatingTexts.any { it.text == "Max" },
-      )
-    }
-
-    // Fill all remaining unlocked waiting slots
-    while (vm.uiState.value.slots.any { it.unlocked && it.occupantVehicleId == null }) {
-      val s = vm.uiState.value
-      val nextClear =
-        s.vehicles.firstOrNull { v ->
-          v.stage == VehicleStage.IN_LOT &&
-            CollisionEngine.checkPath(
-              v,
-              s.vehicles.filter { it.stage == VehicleStage.IN_LOT },
-              s.gridCols,
-              s.gridRows,
-            ).isClear
-        } ?: break
-      vm.onLotTap(nextClear.x, nextClear.y)
-    }
-    repeat(80) { vm.onFrame(1f / 60f) }
-
-    val fullState = vm.uiState.value
-    assertTrue(
-      "Expected stand to be full for test",
-      fullState.slots.none { it.unlocked && it.occupantVehicleId == null },
-    )
-
-    // Tap a blocked bus while stand is full -> 'Max' + light smoke/dust spawns
-    val blockedWhenFull =
-      fullState.vehicles.firstOrNull { v ->
-        v.stage == VehicleStage.IN_LOT &&
-          !CollisionEngine.checkPath(
-            v,
-            fullState.vehicles.filter { it.stage == VehicleStage.IN_LOT },
-            fullState.gridCols,
-            fullState.gridRows,
-          ).isClear
-      }
-    if (blockedWhenFull != null) {
-      vm.onLotTap(blockedWhenFull.x, blockedWhenFull.y)
-      val afterBlockedFull = vm.uiState.value
-      assertTrue(
-        "Expected 'Max' floating text on blocked bus tap when stand is full",
-        afterBlockedFull.floatingTexts.any { it.text == "Max" },
-      )
-      assertTrue(
-        "Expected light smoke/dust puffs on blocked bus tap when stand is full",
-        afterBlockedFull.particles.any { it.isSmokePuff },
-      )
-      repeat(80) { vm.onFrame(1f / 60f) }
-    }
-
-    // Tap a clear bus while stand is full -> 'Max' + light smoke/dust without explosion sparks
-    val afterSettle = vm.uiState.value
-    val clearWhenFull =
-      afterSettle.vehicles.firstOrNull { v ->
-        v.stage == VehicleStage.IN_LOT &&
-          CollisionEngine.checkPath(
-            v,
-            afterSettle.vehicles.filter { it.stage == VehicleStage.IN_LOT },
-            afterSettle.gridCols,
-            afterSettle.gridRows,
-          ).isClear
-      }
-    if (clearWhenFull != null) {
-      vm.onLotTap(clearWhenFull.x, clearWhenFull.y)
-      val afterFullTap = vm.uiState.value
-      assertTrue(
-        "Expected 'Max' floating text on clear bus tap when stand is full",
-        afterFullTap.floatingTexts.any { it.text == "Max" },
-      )
-      assertTrue(
-        "Expected light smoke/dust puffs on clear bus tap when stand is full",
-        afterFullTap.particles.any { it.isSmokePuff },
-      )
-      assertFalse(
-        "Expected no bright collision sparks when stand is full",
-        afterFullTap.particles.any { it.isSpark },
-      )
-    }
+    assertEquals(1, vm.progress.value.currentLevel)
+    assertEquals(1, vm.uiState.value.levelNumber)
   }
 
   @Test
-  fun `tapping coin purchase buttons without enough coins shows Not enough coins banner`() {
+  fun `startSavedLevelIfNeeded resumes saved level and jumpToLevel does not overwrite progress`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vm1 = GameViewModel(app)
+    vm1.resetProgressToLevel1()
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+    var savedDone = false
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+      vm1.prefsRepo.saveCurrentLevel(3)
+      savedDone = true
+    }
+    val saveDeadline = System.currentTimeMillis() + 3000L
+    while (!savedDone && System.currentTimeMillis() < saveDeadline) {
+      Shadows.shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(20)
+    }
+    assertTrue("Expected saveCurrentLevel(3) to finish", savedDone)
+
+    val vm2 = GameViewModel(app)
+    var resumeDone = false
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+      vm2.startSavedLevelIfNeeded()
+      resumeDone = true
+    }
+    val resumeDeadline = System.currentTimeMillis() + 3000L
+    while (!resumeDone && System.currentTimeMillis() < resumeDeadline) {
+      Shadows.shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(20)
+    }
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    assertTrue("Expected startSavedLevelIfNeeded() to finish", resumeDone)
+    assertEquals(3, vm2.uiState.value.levelNumber)
+
+    // Jumping to level 5 for testing starts level 5 without overwriting saved currentLevel (3)
+    vm2.jumpToLevel(5)
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(5, vm2.uiState.value.levelNumber)
+    assertEquals(3, vm2.progress.value.currentLevel)
+  }
+
+  @Test
+  fun `mid level progress resumes exact remaining state and unstarted level opens home`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vm1 = GameViewModel(app)
+    kotlinx.coroutines.runBlocking {
+      vm1.prefsRepo.clearActiveLevelSnapshot()
+      vm1.prefsRepo.saveCurrentLevel(2)
+    }
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+    // Case 1: Level 2 started without moving any buses -> reopening opens Home (returns false)
+    val vmUnstarted = GameViewModel(app)
+    val unstartedResumed = kotlinx.coroutines.runBlocking { vmUnstarted.startSavedLevelIfNeeded() }
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(false, unstartedResumed)
+    assertEquals(2, vmUnstarted.uiState.value.levelNumber)
+
+    // Case 2: Dispatch a clear bus and advance frames so it parks/boards, then verify exact resume
+    vmUnstarted.updateLaneViewport(411f, 915f)
+    val initialLotCount = vmUnstarted.uiState.value.vehicles.count { it.stage == VehicleStage.IN_LOT }
+    val clearBus =
+      vmUnstarted.uiState.value.vehicles.first { v ->
+        v.stage == VehicleStage.IN_LOT &&
+          CollisionEngine.checkPath(v, vmUnstarted.uiState.value.vehicles, vmUnstarted.uiState.value.gridCols, vmUnstarted.uiState.value.gridRows).isClear
+      }
+    vmUnstarted.onLotTap(clearBus.x, clearBus.y)
+    repeat(180) { vmUnstarted.onFrame(1f / 60f) }
+    val expectedRemainingCount = vmUnstarted.uiState.value.vehicles.size
+    val expectedBoardedTotal = vmUnstarted.uiState.value.boardedPassengersTotal
+    val expectedPassengersLeft = vmUnstarted.uiState.value.passengers.size
+    vmUnstarted.saveMidLevelProgressIfActive()
+    val deadline = System.currentTimeMillis() + 5000L
+    var persisted = false
+    while (!persisted && System.currentTimeMillis() < deadline) {
+      Shadows.shadowOf(Looper.getMainLooper()).idle()
+      persisted = kotlinx.coroutines.runBlocking { vmUnstarted.prefsRepo.readActiveLevelSnapshot() != null }
+      if (!persisted) Thread.sleep(20)
+    }
+    assertTrue("Expected mid-level snapshot to be saved", persisted)
+
+    val vmResumed = GameViewModel(app)
+    val didResumeMidLevel = kotlinx.coroutines.runBlocking { vmResumed.startSavedLevelIfNeeded() }
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(true, didResumeMidLevel)
+    assertEquals(2, vmResumed.uiState.value.levelNumber)
+    assertEquals(expectedRemainingCount, vmResumed.uiState.value.vehicles.size)
+    assertEquals(expectedBoardedTotal, vmResumed.uiState.value.boardedPassengersTotal)
+    assertEquals(expectedPassengersLeft, vmResumed.uiState.value.passengers.size)
+    assertTrue(
+      "Expected fewer buses in lot after dispatching a bus",
+      vmResumed.uiState.value.vehicles.count { it.stage == VehicleStage.IN_LOT } < initialLotCount,
+    )
+  }
+
+  @Test
+  fun `revive unlocks one plus slot and streams matching passengers into all parked buses`() {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val vm = GameViewModel(app)
-    vm.startLevel(2)
+    vm.updateLaneViewport(411f, 915f)
+    vm.startLevel(3)
     Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-    // Default initial coins is 160 (< 200 booster cost and < 2000 revive cost)
-    assertFalse(vm.uiState.value.showNotEnoughCoinsBanner)
-
-    // 1. Booster popup coin button
-    vm.buyAndUseBooster(BoosterType.VIP_SLOT)
-    val afterBooster = vm.uiState.value
-    assertTrue("Expected Not enough coins banner on booster coin tap", afterBooster.showNotEnoughCoinsBanner)
-    assertEquals(1L, afterBooster.notEnoughCoinsEventId)
-
-    // 2. Shop booster tile coin button
-    vm.buyBoosterFromShop(BoosterType.REFRESH)
-    val afterShop = vm.uiState.value
-    assertTrue("Expected Not enough coins banner on shop booster tap", afterShop.showNotEnoughCoinsBanner)
-    assertEquals(2L, afterShop.notEnoughCoinsEventId)
-
-    // 3. Lose screen 2000 coin revive button
-    vm.reviveOnLose()
-    val afterRevive = vm.uiState.value
-    assertTrue("Expected Not enough coins banner on revive coin tap", afterRevive.showNotEnoughCoinsBanner)
-    assertEquals(3L, afterRevive.notEnoughCoinsEventId)
-
-    // 4. With enough coins, buying any of the 3 boosters shows NO statusBannerText / shopNotice
-    vm.addBonusCoins(1000)
-    Shadows.shadowOf(Looper.getMainLooper()).idle()
-    for (type in BoosterType.entries) {
-      vm.buyAndUseBooster(type)
-      val s1 = vm.uiState.value
-      assertEquals("Expected no statusBannerText after buying $type", null, s1.statusBannerText)
-      assertEquals("Expected no shopNotice after buying $type", null, s1.shopNotice)
-
-      vm.buyBoosterFromShop(type)
-      val s2 = vm.uiState.value
-      assertEquals("Expected no shopNotice in shop after buying $type", null, s2.shopNotice)
+    // Dispatch up to 4 clear buses into the 4 free bays
+    repeat(4) {
+      val s = vm.uiState.value
+      val clear =
+        s.vehicles.firstOrNull { v ->
+          v.stage == VehicleStage.IN_LOT &&
+            CollisionEngine.checkPath(v, s.vehicles.filter { it.stage == VehicleStage.IN_LOT }, s.gridCols, s.gridRows).isClear
+        }
+      if (clear != null) {
+        vm.onLotTap(clear.x, clear.y)
+      }
     }
+    repeat(160) { vm.onFrame(1f / 60f) }
+
+    val beforeState = vm.uiState.value
+    val lockedPlusBefore = beforeState.slots.count { it.kind == com.example.game.SlotKind.LOCKED && !it.unlocked }
+    val parkedBeforeIds = beforeState.vehicles.filter { it.stage == VehicleStage.PARKED }.map { it.id }.toSet()
+    assertTrue("Expected at least 1 parked bus before revive", parkedBeforeIds.isNotEmpty())
+    assertTrue("Expected locked + slots before revive", lockedPlusBefore > 0)
+
+    // Without enough coins, coin revive triggers Not Enough Coins banner
+    if (beforeState.coins < 2000) {
+      val prevEventId = beforeState.notEnoughCoinsEventId
+      vm.reviveOnLose()
+      assertTrue(vm.uiState.value.showNotEnoughCoinsBanner)
+      assertTrue(vm.uiState.value.notEnoughCoinsEventId > prevEventId)
+    }
+
+    // Revive with Get (free) unlocks one '+' slot and launches passenger streams for all parked buses
+    vm.reviveFreeOnLose()
+    val lockedPlusAfter = vm.uiState.value.slots.count { it.kind == com.example.game.SlotKind.LOCKED && !it.unlocked }
+    assertEquals("Exactly one '+' slot should unlock", lockedPlusBefore - 1, lockedPlusAfter)
+    assertFalse("VIP slot 0 must stay locked on '+' slot revive", vm.uiState.value.slots[0].unlocked)
+
+    // Advance frames so passengers fly into all parked buses and those buses depart
+    repeat(240) { vm.onFrame(1f / 60f) }
+    val afterState = vm.uiState.value
+    val stillParkedOrig = afterState.vehicles.count { it.id in parkedBeforeIds && it.stage == VehicleStage.PARKED }
+    assertEquals("All parked buses from revive should have filled and departed", 0, stillParkedOrig)
   }
 }

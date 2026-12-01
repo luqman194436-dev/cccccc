@@ -17,7 +17,7 @@
     <string name="board_unlocked_card_desc">Board booster unlocked</string>
     <string name="board_unlocked_ok_button">OK</string>
     <string name="refresh_unlocked_card_desc">Refresh booster unlocked</string>
-    <string name="refresh_booster_desc">Shuffle truck colors.</string>
+    <string name="refresh_booster_desc">Shuffle truck positions.</string>
     <string name="mystery_truck_card_desc">Mystery Truck unlocked</string>
     <string name="mystery_truck_title">Mystery Truck</string>
     <string name="mystery_truck_unlocked_label">UNLOCKED!</string>
@@ -26,8 +26,11 @@
     <string name="remove_unlocked_card_desc">Remove booster unlocked</string>
     <string name="remove_unlocked_title">Remove</string>
     <string name="remove_unlocked_desc">Use a helicopter to move a truck\ninto the VIP buffer slot.</string>
-    <string name="remove_booster_desc">Use a helicopter to move a\ntruck into the VIP buffer slot.</string>
+    <string name="remove_booster_desc">Move a truck to the VIP slot.</string>
     <string name="remove_unlocked_ok_button">OK</string>
+    <string name="tunnel_unlocked_card_desc">Tunnel unlocked</string>
+    <string name="tunnel_unlocked_desc">Tunnels spawn a limited number of\ntrucks. Watch the next truck\'s\nposition.</string>
+    <string name="tunnel_unlocked_continue_button">CONTINUE</string>
     <string name="shop_top_banner_desc">Shop banner</string>
     <string name="shop_close_desc">Close Shop</string>
     <string name="shop_starter_pack_title">Starter Pack</string>

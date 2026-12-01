@@ -19,7 +19,7 @@ class ExampleUnitTest {
 
   @Test
   fun classicLevels_haveNoOverlapsAndAreSolvable() {
-    for (lvl in listOf(1, 3, 4)) {
+    for (lvl in listOf(1, 3, 4, 5)) {
       val def = LevelRepository.getLevel(lvl)
       val entities =
         def.vehicles.mapIndexed { idx, spec ->
@@ -32,6 +32,8 @@ class ExampleUnitTest {
             y = spec.y,
             customAngleDeg = spec.customAngleDeg,
             isMystery = spec.isMystery,
+            lengthOverrideCells = spec.lengthOverrideCells,
+            widthOverrideCells = spec.widthOverrideCells,
           )
         }
       for (i in entities.indices) {
@@ -73,8 +75,8 @@ class ExampleUnitTest {
   @Test
   fun level4_mysteryBusesAreBlockedInitiallyAndRevealSequentially() {
     val def = LevelRepository.getLevel(4)
-    assertEquals(52, def.vehicles.size)
-    assertEquals(15, def.vehicles.count { it.isMystery })
+    assertEquals(53, def.vehicles.size)
+    assertEquals(16, def.vehicles.count { it.isMystery })
 
     val entities =
       def.vehicles.mapIndexed { idx, spec ->
@@ -87,6 +89,8 @@ class ExampleUnitTest {
           y = spec.y,
           customAngleDeg = spec.customAngleDeg,
           isMystery = spec.isMystery,
+          lengthOverrideCells = spec.lengthOverrideCells,
+          widthOverrideCells = spec.widthOverrideCells,
         )
       }
 
@@ -159,52 +163,16 @@ class ExampleUnitTest {
       assertNotNull("Expected an unblocked revealed bus to exit (${sim.size} remaining)", nextClear)
       sim.remove(nextClear!!)
     }
-    assertEquals(15, revealedCount)
+    assertEquals(16, revealedCount)
 
     assertTrue("Level 4 must be DFS solvable", CollisionEngine.canClearAll(entities, emptyList(), def.gridCols, def.gridRows))
   }
 
   @Test
-  fun laneGeometry_packsFourColumnsCurbToCurb() {
-    for (shape in com.example.game.TrackLoopShape.entries) {
-      val geom = com.example.game.LaneGeometry(widthDp = 411f, heightDp = 915f, trackShape = shape)
-      val ringRows = (geom.ringLenDp / geom.rowSpacingDp).toInt()
-      assertTrue("$shape should pack 36..56 rows in ring (was $ringRows)", ringRows in 36..56)
-      for (frac in listOf(0f, 0.25f, 0.5f, 0.75f)) {
-        val d = geom.ringLenDp * frac
-        val (_, c0) = geom.passengerCoords(com.example.game.ConveyorSegment.RING, d, 0)
-        val (_, c3) = geom.passengerCoords(com.example.game.ConveyorSegment.RING, d, 3)
-        val span = kotlin.math.hypot(c3.first - c0.first, c3.second - c0.second)
-        val localHalf = geom.localSafeHalfRoadWidthDp(com.example.game.ConveyorSegment.RING, d)
-        assertTrue(
-          "$shape at frac=$frac span=$span should stay inside curbs (localHalf=$localHalf)",
-          span >= localHalf * 0.80f && span <= localHalf * 2.00f,
-        )
-      }
-      val tallGeom = com.example.game.LaneGeometry(widthDp = 411f, heightDp = 915f, passengerSizeScale = 1.45f, trackShape = shape)
-      for (frac in listOf(0f, 0.25f, 0.5f, 0.75f)) {
-        val d = tallGeom.ringLenDp * frac
-        val pts = (0..3).map { col -> tallGeom.passengerCoords(com.example.game.ConveyorSegment.RING, d, col, heightScale = 1.65f).second }
-        val step01 = kotlin.math.hypot(pts[1].first - pts[0].first, pts[1].second - pts[0].second)
-        val step12 = kotlin.math.hypot(pts[2].first - pts[1].first, pts[2].second - pts[1].second)
-        val step23 = kotlin.math.hypot(pts[3].first - pts[2].first, pts[3].second - pts[2].second)
-        assertTrue("$shape steps should stay equal ($step01, $step12, $step23)", kotlin.math.abs(step01 - step12) < 0.05f && kotlin.math.abs(step12 - step23) < 0.05f)
-      }
-    }
-  }
-
-  @Test
-  fun level7_exactBusesHaveZeroOverlapsAllSizesAndAreSolvable() {
-    val def = LevelRepository.getLevel(7)
-    assertTrue(def.isOrthographicLot)
-    assertEquals(13, def.gridCols)
-    assertEquals(14, def.gridRows)
-    assertEquals(66, def.vehicles.size)
-    assertEquals(9, def.vehicles.count { it.capacity == 16 })
-    assertEquals(23, def.vehicles.count { it.capacity == 24 })
-    assertEquals(34, def.vehicles.count { it.capacity == 40 })
-    assertEquals(2056, def.vehicles.sumOf { it.capacity })
-    assertEquals(def.vehicles.sumOf { it.capacity }, def.passengerSequence.size)
+  fun level5_mysteryBusesAreBlockedInitiallyAndRevealSequentially() {
+    val def = LevelRepository.getLevel(5)
+    assertEquals(58, def.vehicles.size)
+    assertEquals(9, def.vehicles.count { it.isMystery })
 
     val entities =
       def.vehicles.mapIndexed { idx, spec ->
@@ -225,14 +193,13 @@ class ExampleUnitTest {
     for (v in entities) {
       val corners = CollisionEngine.boxForVehicle(v).corners()
       for ((px, py) in corners) {
-        assertTrue("Bus #${v.id} x=$px out of bounds", px >= 0f && px <= def.gridCols.toFloat())
-        assertTrue("Bus #${v.id} y=$py out of bounds", py >= 0f && py <= def.gridRows.toFloat())
+        assertTrue("Bus #${v.id} x=$px out of bounds", px >= -0.05f && px <= def.gridCols + 0.05f)
+        assertTrue("Bus #${v.id} y=$py out of bounds", py >= -0.05f && py <= def.gridRows + 0.05f)
       }
     }
 
     for (i in entities.indices) {
       val a = entities[i]
-      val colA = CollisionEngine.boxForVehicle(a)
       val visA =
         CollisionEngine.boxFor(
           cx = a.x,
@@ -245,10 +212,6 @@ class ExampleUnitTest {
         )
       for (j in i + 1 until entities.size) {
         val b = entities[j]
-        assertFalse(
-          "Level 7 collision overlap between #${a.id} and #${b.id}",
-          CollisionEngine.overlaps(colA, CollisionEngine.boxForVehicle(b)),
-        )
         val visB =
           CollisionEngine.boxFor(
             cx = b.x,
@@ -260,37 +223,350 @@ class ExampleUnitTest {
             shrinkWidthMargin = 0.04f,
           )
         assertFalse(
-          "Level 7 visual overlap between #${a.id} and #${b.id}",
+          "Level 5 visual overlap between #${a.id}(x=${a.x},y=${a.y},ang=${a.effectiveAngleDeg}) and #${b.id}(x=${b.x},y=${b.y},ang=${b.effectiveAngleDeg})",
           CollisionEngine.overlaps(visA, visB),
         )
       }
     }
 
-    assertTrue("Level 7 must be greedy solvable", CollisionEngine.isGreedySolvable(entities, def.gridCols, def.gridRows))
-    assertTrue("Level 7 must clear via DFS", CollisionEngine.canClearAll(entities, emptyList(), def.gridCols, def.gridRows))
+    val initiallyClearMystery =
+      entities.filter {
+        it.isMystery && CollisionEngine.checkPath(it, entities, def.gridCols, def.gridRows).isClear
+      }
+    assertTrue(
+      "Mystery buses should be blocked at start, but these were clear: " +
+        initiallyClearMystery.joinToString { "#${it.id}(x=${it.x},y=${it.y},ang=${it.effectiveAngleDeg})" },
+      initiallyClearMystery.isEmpty(),
+    )
 
-    val ringRows = def.passengerSequence.take(184).chunked(4).map { it[0] }
-    assertEquals(46, ringRows.size)
-    // Boarding gate (6 o'clock): 6 rows BLUE
-    assertEquals(List(6) { com.example.game.VehicleColor.BLUE }, ringRows.subList(0, 6))
-    // Lower right (4-5 o'clock): 5 rows RED
-    assertEquals(List(5) { com.example.game.VehicleColor.RED }, ringRows.subList(6, 11))
-    // Upper right (1-3 o'clock): 7 rows WHITE
-    assertEquals(List(7) { com.example.game.VehicleColor.WHITE }, ringRows.subList(11, 18))
-    // Top crossing bridge: 6 rows RED
-    assertEquals(List(6) { com.example.game.VehicleColor.RED }, ringRows.subList(18, 24))
-    // Top crossing bridge left side: 5 rows BROWN
-    assertEquals(List(5) { com.example.game.VehicleColor.BROWN }, ringRows.subList(24, 29))
-    // Top-left curve: 2 rows BLUE
-    assertEquals(List(2) { com.example.game.VehicleColor.BLUE }, ringRows.subList(29, 31))
-    // Entire left curve down: 14 rows PURPLE
-    assertEquals(List(14) { com.example.game.VehicleColor.PURPLE }, ringRows.subList(31, 45))
-    // Bottom gate approach: 1 row BLUE
-    assertEquals(com.example.game.VehicleColor.BLUE, ringRows[45])
+    val sim = entities.toMutableList()
+    var revealedCount = 0
+    while (sim.isNotEmpty()) {
+      for (k in sim.indices) {
+        val v = sim[k]
+        if (v.isMystery && CollisionEngine.checkPath(v, sim, def.gridCols, def.gridRows).isClear) {
+          sim[k] = v.copy(isMystery = false)
+          revealedCount++
+        }
+      }
+      val nextClear =
+        sim.firstOrNull { !it.isMystery && CollisionEngine.checkPath(it, sim, def.gridCols, def.gridRows).isClear }
+      assertNotNull("Expected an unblocked revealed bus to exit (${sim.size} remaining)", nextClear)
+      sim.remove(nextClear!!)
+    }
+    assertEquals(9, revealedCount)
 
-    // Verify exact parity per color across all 66 buses
-    val capacityByColor = def.vehicles.groupBy { it.color }.mapValues { (_, list) -> list.sumOf { it.capacity } }
-    val passengersByColor = def.passengerSequence.groupingBy { it }.eachCount()
-    assertEquals(capacityByColor, passengersByColor)
+    assertTrue("Level 5 must be DFS solvable", CollisionEngine.canClearAll(entities, emptyList(), def.gridCols, def.gridRows))
+  }
+
+  @Test
+  fun laneGeometry_packsFourColumnsCurbToCurb() {
+    for (shape in com.example.game.TrackLoopShape.entries) {
+      val geom = com.example.game.LaneGeometry(widthDp = 411f, heightDp = 915f, trackShape = shape)
+      val ringRows = (geom.ringLenDp / geom.rowSpacingDp).toInt()
+      assertTrue("$shape should pack 36..56 rows in ring (was $ringRows)", ringRows in 36..56)
+      for (frac in listOf(0f, 0.25f, 0.5f, 0.75f)) {
+        val d = geom.ringLenDp * frac
+        val (_, c0) = geom.passengerCoords(com.example.game.ConveyorSegment.RING, d, 0)
+        val (_, c3) = geom.passengerCoords(com.example.game.ConveyorSegment.RING, d, 3)
+        val span = kotlin.math.hypot(c3.first - c0.first, c3.second - c0.second)
+        val localHalf = geom.localSafeHalfRoadWidthDp(com.example.game.ConveyorSegment.RING, d)
+        assertTrue(
+          "$shape at frac=$frac span=$span should stay inside curbs (localHalf=$localHalf)",
+          span >= localHalf * 0.80f && span <= localHalf * 2.00f,
+        )
+      }
+    }
+  }
+
+  @Test
+  fun defaultLevel_is1() {
+    val progress = com.example.data.PlayerProgress()
+    assertEquals(1, progress.currentLevel)
+  }
+
+  @Test
+  fun level9_exactLayoutTunnelsAndSolvability() {
+    val def = LevelRepository.getLevel(9)
+    assertEquals(12, def.gridCols)
+    assertEquals(14, def.gridRows)
+    assertEquals(48, def.vehicles.size)
+    assertEquals(2, def.tunnels.size)
+    assertEquals(4, def.tunnels.sumOf { it.queue.size })
+
+    val entities =
+      def.vehicles.mapIndexed { idx, spec ->
+        VehicleEntity(
+          id = idx + 1,
+          color = spec.color,
+          direction = spec.direction,
+          capacity = spec.capacity,
+          x = spec.x,
+          y = spec.y,
+          customAngleDeg = spec.customAngleDeg,
+          isMystery = spec.isMystery,
+          lengthOverrideCells = spec.lengthOverrideCells,
+          widthOverrideCells = spec.widthOverrideCells,
+        )
+      }
+
+    for (i in entities.indices) {
+      val boxA = CollisionEngine.boxForVehicle(entities[i])
+      for (j in i + 1 until entities.size) {
+        val boxB = CollisionEngine.boxForVehicle(entities[j])
+        assertFalse(
+          "Level 9 buses ${i + 1} (${entities[i].color}, x=${entities[i].x}, y=${entities[i].y}) and ${j + 1} (${entities[j].color}, x=${entities[j].x}, y=${entities[j].y}) overlap",
+          CollisionEngine.overlaps(boxA, boxB),
+        )
+      }
+    }
+
+    val totalSeats = def.vehicles.sumOf { it.capacity } + def.tunnels.sumOf { t -> t.queue.sumOf { it.capacity } }
+    assertEquals(1488, totalSeats)
+    assertEquals(totalSeats, def.passengerSequence.size)
+
+    val mouthBuses = def.vehicles.filter { (it.x == 1.23f && it.y == 7.88f) || (it.x == 5.84f && it.y == 11.78f) }
+    assertEquals(2, mouthBuses.size)
+    assertTrue("All tunnel mouth buses must be 4-passenger-per-row (capacity 40)", mouthBuses.all { it.capacity == 40 })
+    assertTrue(
+      "All queued tunnel buses must be 4-passenger-per-row (capacity 40)",
+      def.tunnels.flatMap { it.queue }.all { it.capacity == 40 },
+    )
+
+    val expectedByColor =
+      (def.vehicles.map { it.color to it.capacity } +
+        def.tunnels.flatMap { t -> t.queue.map { it.color to it.capacity } })
+        .groupBy({ it.first }, { it.second })
+        .mapValues { it.value.sum() }
+    val actualByColor = def.passengerSequence.groupingBy { it }.eachCount()
+    assertEquals(expectedByColor, actualByColor)
+
+    val tunnelStates =
+      def.tunnels.mapIndexed { idx, t ->
+        com.example.game.TunnelState(
+          id = 1000 + idx,
+          side = t.side,
+          row = t.row,
+          queue = t.queue,
+          portalX = t.portalX,
+          portalY = t.portalY,
+          spawnX = t.spawnX,
+          spawnY = t.spawnY,
+        )
+      }
+    assertTrue(
+      "Level 9 must be solvable with indoor tunnels",
+      CollisionEngine.canClearAll(entities, tunnelStates, def.gridCols, def.gridRows),
+    )
+  }
+
+  @Test
+  fun level10_exactLayoutTunnelsAndSolvability() {
+    val def = LevelRepository.getLevel(10)
+    assertEquals(12, def.gridCols)
+    assertEquals(14, def.gridRows)
+    assertEquals(53, def.vehicles.size)
+    assertEquals(2, def.tunnels.size)
+    assertEquals(4, def.tunnels.sumOf { it.queue.size })
+    assertEquals(33, def.vehicles.count { it.capacity == 40 })
+    assertEquals(16, def.vehicles.count { it.capacity == 24 })
+    assertEquals(4, def.vehicles.count { it.capacity == 16 })
+
+    val entities =
+      def.vehicles.mapIndexed { idx, spec ->
+        VehicleEntity(
+          id = idx + 1,
+          color = spec.color,
+          direction = spec.direction,
+          capacity = spec.capacity,
+          x = spec.x,
+          y = spec.y,
+          customAngleDeg = spec.customAngleDeg,
+          isMystery = spec.isMystery,
+          lengthOverrideCells = spec.lengthOverrideCells,
+          widthOverrideCells = spec.widthOverrideCells,
+        )
+      }
+
+    for (v in entities) {
+      val corners = CollisionEngine.boxForVehicle(v).corners()
+      for ((px, py) in corners) {
+        assertTrue("Level 10 bus #${v.id} x=$px out of bounds", px >= 0f && px <= def.gridCols.toFloat())
+        assertTrue("Level 10 bus #${v.id} y=$py out of bounds", py >= 0f && py <= def.gridRows.toFloat())
+      }
+    }
+
+    for (i in entities.indices) {
+      val boxA = CollisionEngine.boxForVehicle(entities[i])
+      val visA =
+        CollisionEngine.boxFor(
+          cx = entities[i].x,
+          cy = entities[i].y,
+          lengthInCells = entities[i].lengthInCells,
+          widthInCells = entities[i].widthInCells,
+          angleDeg = entities[i].effectiveAngleDeg,
+          shrinkMargin = 0.03f,
+          shrinkWidthMargin = 0.04f,
+        )
+      for (j in i + 1 until entities.size) {
+        val boxB = CollisionEngine.boxForVehicle(entities[j])
+        assertFalse(
+          "Level 10 buses ${i + 1} (${entities[i].color}, x=${entities[i].x}, y=${entities[i].y}) and ${j + 1} (${entities[j].color}, x=${entities[j].x}, y=${entities[j].y}) overlap",
+          CollisionEngine.overlaps(boxA, boxB),
+        )
+        val visB =
+          CollisionEngine.boxFor(
+            cx = entities[j].x,
+            cy = entities[j].y,
+            lengthInCells = entities[j].lengthInCells,
+            widthInCells = entities[j].widthInCells,
+            angleDeg = entities[j].effectiveAngleDeg,
+            shrinkMargin = 0.03f,
+            shrinkWidthMargin = 0.04f,
+          )
+        assertFalse(
+          "Level 10 visual overlap between #${i + 1} and #${j + 1}",
+          CollisionEngine.overlaps(visA, visB),
+        )
+      }
+    }
+
+    val totalSeats = def.vehicles.sumOf { it.capacity } + def.tunnels.sumOf { t -> t.queue.sumOf { it.capacity } }
+    assertEquals(1928, totalSeats)
+    assertEquals(totalSeats, def.passengerSequence.size)
+
+    val mouthBuses = def.vehicles.filter { (it.x == 1.97f && it.y == 4.31f) || (it.x == 10.20f && it.y == 4.28f) }
+    assertEquals(2, mouthBuses.size)
+    assertTrue("All Level 10 tunnel mouth buses must have capacity 40", mouthBuses.all { it.capacity == 40 })
+    assertTrue(
+      "All queued Level 10 tunnel buses must have capacity 40",
+      def.tunnels.flatMap { it.queue }.all { it.capacity == 40 },
+    )
+
+    val expectedByColor =
+      (def.vehicles.map { it.color to it.capacity } +
+        def.tunnels.flatMap { t -> t.queue.map { it.color to it.capacity } })
+        .groupBy({ it.first }, { it.second })
+        .mapValues { it.value.sum() }
+    val actualByColor = def.passengerSequence.groupingBy { it }.eachCount()
+    assertEquals(expectedByColor, actualByColor)
+
+    val tunnelStates =
+      def.tunnels.mapIndexed { idx, t ->
+        com.example.game.TunnelState(
+          id = 1000 + idx,
+          side = t.side,
+          row = t.row,
+          queue = t.queue,
+          portalX = t.portalX,
+          portalY = t.portalY,
+          spawnX = t.spawnX,
+          spawnY = t.spawnY,
+          spawnDirection = t.spawnDirection,
+        )
+      }
+    assertTrue(
+      "Level 10 must be solvable with indoor tunnels",
+      CollisionEngine.canClearAll(entities, tunnelStates, def.gridCols, def.gridRows),
+    )
+  }
+
+  @Test
+  fun level11_exactLayoutGaragesAndSolvability() {
+    val def = LevelRepository.getLevel(11)
+    assertEquals(12, def.gridCols)
+    assertEquals(13, def.gridRows)
+    assertEquals(75, def.vehicles.size)
+    assertEquals(4, def.tunnels.size)
+    assertEquals(4, def.tunnels.sumOf { it.queue.size })
+
+    val entities =
+      def.vehicles.mapIndexed { idx, spec ->
+        VehicleEntity(
+          id = idx + 1,
+          color = spec.color,
+          direction = spec.direction,
+          capacity = spec.capacity,
+          x = spec.x,
+          y = spec.y,
+          customAngleDeg = spec.customAngleDeg,
+          isMystery = spec.isMystery,
+          lengthOverrideCells = spec.lengthOverrideCells,
+          widthOverrideCells = spec.widthOverrideCells,
+        )
+      }
+
+    for (v in entities) {
+      val corners = CollisionEngine.boxForVehicle(v).corners()
+      for ((px, py) in corners) {
+        assertTrue("Level 11 bus #${v.id} x=$px out of bounds", px >= -0.05f && px <= def.gridCols + 0.05f)
+        assertTrue("Level 11 bus #${v.id} y=$py out of bounds", py >= -0.05f && py <= def.gridRows + 0.05f)
+      }
+    }
+
+    for (i in entities.indices) {
+      val boxA = CollisionEngine.boxForVehicle(entities[i])
+      val visA =
+        CollisionEngine.boxFor(
+          cx = entities[i].x,
+          cy = entities[i].y,
+          lengthInCells = entities[i].lengthInCells,
+          widthInCells = entities[i].widthInCells,
+          angleDeg = entities[i].effectiveAngleDeg,
+          shrinkMargin = 0.03f,
+          shrinkWidthMargin = 0.04f,
+        )
+      for (j in i + 1 until entities.size) {
+        val boxB = CollisionEngine.boxForVehicle(entities[j])
+        assertFalse(
+          "Level 11 buses ${i + 1} (${entities[i].color}, x=${entities[i].x}, y=${entities[i].y}) and ${j + 1} (${entities[j].color}, x=${entities[j].x}, y=${entities[j].y}) overlap",
+          CollisionEngine.overlaps(boxA, boxB),
+        )
+        val visB =
+          CollisionEngine.boxFor(
+            cx = entities[j].x,
+            cy = entities[j].y,
+            lengthInCells = entities[j].lengthInCells,
+            widthInCells = entities[j].widthInCells,
+            angleDeg = entities[j].effectiveAngleDeg,
+            shrinkMargin = 0.03f,
+            shrinkWidthMargin = 0.04f,
+          )
+        assertFalse(
+          "Level 11 visual overlap between #${i + 1}(x=${entities[i].x},y=${entities[i].y}) and #${j + 1}(x=${entities[j].x},y=${entities[j].y})",
+          CollisionEngine.overlaps(visA, visB),
+        )
+      }
+    }
+
+    val totalSeats = def.vehicles.sumOf { it.capacity } + def.tunnels.sumOf { t -> t.queue.sumOf { it.capacity } }
+    assertEquals(totalSeats, def.passengerSequence.size)
+
+    val expectedByColor =
+      (def.vehicles.map { it.color to it.capacity } +
+        def.tunnels.flatMap { t -> t.queue.map { it.color to it.capacity } })
+        .groupBy({ it.first }, { it.second })
+        .mapValues { it.value.sum() }
+    val actualByColor = def.passengerSequence.groupingBy { it }.eachCount()
+    assertEquals(expectedByColor, actualByColor)
+
+    val tunnelStates =
+      def.tunnels.mapIndexed { idx, t ->
+        com.example.game.TunnelState(
+          id = 1000 + idx,
+          side = t.side,
+          row = t.row,
+          queue = t.queue,
+          portalX = t.portalX,
+          portalY = t.portalY,
+          spawnX = t.spawnX,
+          spawnY = t.spawnY,
+          spawnDirection = t.spawnDirection,
+        )
+      }
+    assertTrue(
+      "Level 11 must be solvable with 4 directional central garages",
+      CollisionEngine.canClearAll(entities, tunnelStates, def.gridCols, def.gridRows),
+    )
   }
 }

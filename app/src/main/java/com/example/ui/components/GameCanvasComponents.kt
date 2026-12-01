@@ -86,6 +86,9 @@ import com.example.game.ConveyorPassenger
 import com.example.game.ConveyorSegment
 import com.example.game.DEPART_CLOSE_FRACTION
 import com.example.game.Direction
+import com.example.game.EXIT_SLOT_CARD_CENTER_Y_NORM_WINTER
+import com.example.game.EXIT_SLOT_CARD_TILT_DEG_WINTER
+import com.example.game.EXIT_SLOT_CENTERS_X_NORM_WINTER
 import com.example.game.FloatingText
 import com.example.game.IsoProjection
 import com.example.game.JumpingPassenger
@@ -136,9 +139,20 @@ private const val SLOT_CARD_CENTER_Y_NORM = 0.3633f
 private const val SLOT_CARD_TILT_DEG = -16.7f
 private const val SLOT_TILT_DEG = -14.5f
 
-private fun slotCenterXNorm(index: Int): Float =
-  if (index in SLOT_CENTERS_X_NORM.indices) SLOT_CENTERS_X_NORM[index]
+private fun slotCenterXNorm(index: Int, useWinterSlotLayout: Boolean = false): Float {
+  val centers = if (useWinterSlotLayout) EXIT_SLOT_CENTERS_X_NORM_WINTER else SLOT_CENTERS_X_NORM
+  return if (index in centers.indices) centers[index]
   else 0.1313f + index * 0.104f
+}
+
+private fun slotCardCenterYNorm(useWinterSlotLayout: Boolean = false): Float =
+  if (useWinterSlotLayout) EXIT_SLOT_CARD_CENTER_Y_NORM_WINTER else SLOT_CARD_CENTER_Y_NORM
+
+private fun slotCenterYNorm(useWinterSlotLayout: Boolean = false): Float =
+  if (useWinterSlotLayout) (EXIT_SLOT_CARD_CENTER_Y_NORM_WINTER - 0.0088f) else SLOT_CENTER_Y_NORM
+
+private fun slotCardTiltDeg(useWinterSlotLayout: Boolean = false): Float =
+  if (useWinterSlotLayout) EXIT_SLOT_CARD_TILT_DEG_WINTER else SLOT_CARD_TILT_DEG
 
 private data class ParkedSlotBusLayout(
   val centerX: Float,
@@ -155,6 +169,7 @@ private fun computeParkedSlotBusLayout(
   slotIndex: Int,
   capacity: Int,
   arriveScale: Float = 1f,
+  useWinterSlotLayout: Boolean = false,
 ): ParkedSlotBusLayout {
   val cardW = canvasW * 0.0760f
   val cardH = canvasH * 0.0725f
@@ -164,30 +179,31 @@ private fun computeParkedSlotBusLayout(
 
   val targetHeightFrac =
     when {
-      capacity <= 16 -> 0.78f // Small (16): matches yellow small bus in reference stand
-      capacity <= 24 -> 0.89f // Medium (24): sits proportionally between small (16) and big (40)
-      else -> 1.00f // Big (40): matches orange big bus filling full stand height
+      capacity <= 16 -> 0.68f // Small (16): distinct, compact short bus in slot (matching slot 4)
+      capacity <= 24 -> 0.84f // Medium (24): clearly distinct medium size between 16 and 40
+      else -> 0.98f // Big (40): full slot height
     }
   val drawW = (innerW * 0.92f * arriveScale).coerceAtLeast(1f)
   val drawH = (innerH * targetHeightFrac * arriveScale).coerceAtLeast(1f)
 
   val topMargin =
     when {
-      capacity <= 16 -> innerH * 0.015f
-      capacity <= 24 -> innerH * 0.008f
-      else -> 0f
+      capacity <= 16 -> innerH * 0.022f
+      capacity <= 24 -> innerH * 0.014f
+      else -> innerH * 0.006f
     }
   val targetLocalY = -innerH * 0.5f + topMargin + drawH * 0.5f
-  val tiltRad = (SLOT_CARD_TILT_DEG * PI / 180.0).toFloat()
-  val slotCx = slotCenterXNorm(slotIndex) * canvasW
-  val slotCardCy = SLOT_CARD_CENTER_Y_NORM * canvasH
+  val tiltDeg = slotCardTiltDeg(useWinterSlotLayout)
+  val tiltRad = (tiltDeg * PI / 180.0).toFloat()
+  val slotCx = slotCenterXNorm(slotIndex, useWinterSlotLayout) * canvasW
+  val slotCardCy = slotCardCenterYNorm(useWinterSlotLayout) * canvasH
 
   return ParkedSlotBusLayout(
     centerX = slotCx - targetLocalY * sin(tiltRad),
     centerY = slotCardCy + targetLocalY * cos(tiltRad),
     drawW = drawW,
     drawH = drawH,
-    tiltDeg = SLOT_CARD_TILT_DEG,
+    tiltDeg = tiltDeg,
   )
 }
 
@@ -261,6 +277,7 @@ private fun computeLotMetrics(
   gridRows: Int,
   density: Float = 3f,
   isOrthographic: Boolean = false,
+  useWinterSlotLayout: Boolean = false,
 ): LotMetrics {
   if (isOrthographic) {
     val spanX = gridCols.toFloat().coerceAtLeast(4f)
@@ -269,6 +286,8 @@ private fun computeLotMetrics(
       when {
         gridCols == 14 && gridRows == 16 -> 0.91f
         gridCols == 13 && gridRows == 14 -> 0.91f
+        gridCols == 12 && gridRows == 14 -> 0.88f
+        gridCols == 12 && gridRows == 13 && useWinterSlotLayout -> 0.855f
         gridCols == 12 && gridRows == 13 -> 0.86f
         else -> 0.80f
       }
@@ -276,6 +295,8 @@ private fun computeLotMetrics(
       when {
         gridCols == 14 && gridRows == 16 -> 0.965f
         gridCols == 13 && gridRows == 14 -> 0.975f
+        gridCols == 12 && gridRows == 14 -> 0.94f
+        gridCols == 12 && gridRows == 13 && useWinterSlotLayout -> 0.910f
         gridCols == 12 && gridRows == 13 -> 0.88f
         else -> 0.84f
       }
@@ -287,12 +308,16 @@ private fun computeLotMetrics(
       when {
         gridCols == 14 && gridRows == 16 -> 0.493f
         gridCols == 13 && gridRows == 14 -> 0.495f
+        gridCols == 12 && gridRows == 14 -> 0.495f
+        gridCols == 12 && gridRows == 13 && useWinterSlotLayout -> 0.500f
         else -> 0.495f
       }
     val centerYFrac =
       when {
         gridCols == 14 && gridRows == 16 -> 0.484f
         gridCols == 13 && gridRows == 14 -> 0.478f
+        gridCols == 12 && gridRows == 14 -> 0.485f
+        gridCols == 12 && gridRows == 13 && useWinterSlotLayout -> 0.480f
         else -> 0.515f
       }
     return LotMetrics(
@@ -470,173 +495,237 @@ private fun directionPoseForTangent(tx: Float, ty: Float): SheetDirectionPose {
  * - Walking passengers use symmetric 4-frame ContactA -> Pass -> ContactB -> Pass gait phase-locked to footfalls.
  * - Idle waiting passengers lock to a planted-feet standing frame (`pose.idleCol`) and only sway/bob gently in place.
  */
+/**
+ * Procedural Articulated 3D Glossy Chibi Passenger Figurine (matching PassengerCrowd3D from Three.js):
+ * - Head: Large glossy 3D sphere with smooth radial specular shine and chin drop shadow.
+ * - Torso: Plump 3D capsule with cylindrical highlight and deep shadow.
+ * - Arms & Legs: Cylindrical capsules attached at shoulders and hips, swinging forward and back along the road path!
+ * - Contact Shadow: Soft ground oval disc beneath feet.
+ * - Orientation: Faces along the road tangent (facingAngleRad) on feeder arms and loop.
+ */
 private fun DrawScope.drawPassengerAsset(
-  sprite: ImageBitmap?,
+  @Suppress("UNUSED_PARAMETER") sprite: ImageBitmap? = null,
   center: Offset,
   laneColumnWidthPx: Float,
-  @Suppress("UNUSED_PARAMETER") color: VehicleColor,
+  color: VehicleColor,
   @Suppress("UNUSED_PARAMETER") textMeasurer: TextMeasurer? = null,
   alpha: Float = 1f,
   bounceScaleY: Float = 1f,
   uniformScale: Float = 1f,
   leanDeg: Float = 0f,
-  pose: SheetDirectionPose = POSE_FRONT,
+  @Suppress("UNUSED_PARAMETER") pose: SheetDirectionPose = POSE_FRONT,
+  facingAngleRad: Float = (PI / 2.0).toFloat(),
   beatPhase: Float = 0f,
-  sheetCols: Int = SHEET_COLS,
-  sheetRows: Int = SHEET_ROWS,
+  @Suppress("UNUSED_PARAMETER") sheetCols: Int = SHEET_COLS,
+  @Suppress("UNUSED_PARAMETER") sheetRows: Int = SHEET_ROWS,
   isWalking: Boolean = true,
+  isHopping: Boolean = false,
+  hopProgress: Float = 0f,
   headScale: Float = 1f,
   widthScale: Float = 1f,
   heightScale: Float = 1f,
-  compactSphericalChibi: Boolean = false,
-  tallUprightChibi: Boolean = false,
+  @Suppress("UNUSED_PARAMETER") compactSphericalChibi: Boolean = false,
+  @Suppress("UNUSED_PARAMETER") tallUprightChibi: Boolean = false,
 ) {
-  if (sprite == null) {
-    return
-  }
+  val baseW = laneColumnWidthPx * uniformScale * widthScale
+  val baseH = laneColumnWidthPx * uniformScale * heightScale
+  val charScale = baseW * 1.06f
 
-  val cols = sheetCols.coerceAtLeast(1)
-  val rows = sheetRows.coerceAtLeast(1)
-  val cellW = sprite.width / cols
-  val cellH = sprite.height / rows
-  val safeRow = pose.row.coerceIn(0, rows - 1)
+  // Proportions matching PassengerCrowd3D:
+  // Head r=0.202, Torso r=0.155 h=0.11, Arm r=0.056 h=0.11, Leg r=0.062 h=0.11, Shadow r=0.22
+  val effectiveHeadScale = headScale.coerceIn(0.75f, 1.55f)
+  val headR = (charScale * 0.38f * effectiveHeadScale).coerceAtLeast(3f)
+  val torsoW = charScale * 0.54f
+  val torsoH = charScale * 0.58f * (heightScale / widthScale.coerceAtLeast(0.5f)).coerceIn(0.7f, 1.4f)
+  val shoulderOffset = charScale * 0.27f
+  val armW = (charScale * 0.16f).coerceAtLeast(2.5f)
+  val armLen = charScale * 0.36f
+  val hipOffset = charScale * 0.13f
+  val legW = (charScale * 0.18f).coerceAtLeast(2.8f)
+  val legLen = charScale * 0.34f
+  val shadowW = charScale * 0.82f
+  val shadowH = charScale * 0.38f
 
-  val frameCol: Int
-  val flipHorizontal: Boolean
-  val drawW = laneColumnWidthPx * uniformScale * widthScale
-  val drawH = laneColumnWidthPx * uniformScale * (cellH.toFloat() / cellW.toFloat()) * 0.90f * heightScale
-  val walkBob: Float
-  val animScaleX: Float
-  val animBounceY: Float
-  val walkWaddleDeg: Float
+  val groundY = center.y + charScale * 0.30f
 
-  if (isWalking) {
-    val frameCount = pose.frames.size.coerceAtLeast(1)
-    // 1.0 beatPhase = one full step (Contact -> Pass -> Next Contact), 2.0 beatPhase = full 4-frame cycle
-    val cyclePos = beatPhase * 2f
-    val idx = (((cyclePos + 0.5f) % frameCount + frameCount) % frameCount).toInt().coerceIn(0, frameCount - 1)
-    frameCol = pose.frames[idx].coerceIn(0, cols - 1)
-    flipHorizontal = pose.flipPerFrame[idx]
-
-    // Gentle vertical step lift without any squash/stretch so all 4 passengers stay strictly identical size
-    val passLift = (0.5f * (1f - cos(cyclePos * PI))).toFloat()
-    walkBob = -passLift * (if (compactSphericalChibi) drawW * 0.020f else drawH * 0.025f)
-    animScaleX = 1f
-    animBounceY = bounceScaleY
-    walkWaddleDeg = 0f
-  } else {
-    // Waiting queue: keep BOTH feet planted and all 4 passengers strictly uniform size
-    frameCol = pose.idleCol.coerceIn(0, cols - 1)
-    flipHorizontal = pose.idleFlip
-    walkBob = 0f
-    animScaleX = 1f
-    animBounceY = bounceScaleY
-    walkWaddleDeg = 0f
-  }
-
-  if (compactSphericalChibi) {
-    val verticalFillRatio = if (tallUprightChibi) 0.95f else 0.92f
-    val baseFullH = laneColumnWidthPx * uniformScale * (cellH.toFloat() / cellW.toFloat()) * verticalFillRatio
-    val bodyRatio = if (tallUprightChibi) 0.49f else 0.50f
-    val baseNeckRatio = if (tallUprightChibi) 0.04f else 0.03f
-    val feetY = baseFullH * (bodyRatio - baseNeckRatio)
-    val effectiveHeadScale =
-      (headScale * (if (tallUprightChibi) 1.09f else 1.10f)).coerceIn(0.75f, 1.55f)
-
-    // Ground shadow tucked cleanly beneath twin feet so it never touches curbs
-    val shadowTopRatio = if (tallUprightChibi) 0.365f else 0.41f
-    val shadowHeightRatio = if (tallUprightChibi) 0.055f else 0.065f
-    drawOval(
-      color = Color.Black.copy(alpha = 0.22f * alpha),
-      topLeft = Offset(center.x - drawW * 0.24f, center.y + baseFullH * shadowTopRatio),
-      size = Size(drawW * 0.48f, baseFullH * shadowHeightRatio),
-    )
-
-    val totalLeanDeg = leanDeg + walkWaddleDeg
-    withTransform({
-      translate(center.x, center.y + walkBob)
-      if (totalLeanDeg != 0f) rotate(degrees = totalLeanDeg, pivot = Offset(0f, feetY))
-      scale(
-        scaleX = (if (flipHorizontal) -1f else 1f) * animScaleX,
-        scaleY = animBounceY,
-        pivot = Offset(0f, feetY),
-      )
-    }) {
-      val splitSrcY = (cellH * 0.485f).roundToInt().coerceIn(1, cellH - 1)
-      val bodyDstH = (baseFullH * bodyRatio * heightScale).roundToInt().coerceAtLeast(1)
-      val neckY = feetY - bodyDstH.toFloat()
-      drawImage(
-        image = sprite,
-        srcOffset = IntOffset(frameCol * cellW, safeRow * cellH + splitSrcY),
-        srcSize = IntSize(cellW, cellH - splitSrcY),
-        dstOffset = IntOffset((-drawW * 0.5f).roundToInt(), neckY.roundToInt()),
-        dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), bodyDstH),
-        alpha = alpha,
-      )
-      val headW = drawW * effectiveHeadScale
-      val headH = headW * (splitSrcY.toFloat() / cellW.toFloat()) * 1.04f * heightScale
-      val headOverlapRatio = if (tallUprightChibi) 0.86f else 0.88f
-      drawImage(
-        image = sprite,
-        srcOffset = IntOffset(frameCol * cellW, safeRow * cellH),
-        srcSize = IntSize(cellW, splitSrcY),
-        dstOffset = IntOffset((-headW * 0.5f).roundToInt(), (neckY - headH * headOverlapRatio).roundToInt()),
-        dstSize = IntSize(headW.roundToInt().coerceAtLeast(1), (headH + 1.5f).roundToInt().coerceAtLeast(1)),
-        alpha = alpha,
-      )
-    }
-    return
-  }
-
-  // Soft ground shadow directly beneath feet (foot-anchored so sprite spans -0.80*drawH .. +0.20*drawH)
+  // 1. Contact Shadow
+  val hopArc = if (isHopping) sin(hopProgress.coerceIn(0f, 1f) * PI).toFloat() else 0f
+  val shadowScale = (1f - hopArc * 0.35f).coerceIn(0.45f, 1f)
+  val shadowAlpha = (1f - hopArc * 0.40f).coerceIn(0.2f, 1f)
   drawOval(
-    color = Color.Black.copy(alpha = 0.24f * alpha),
-    topLeft = Offset(center.x - drawW * 0.23f, center.y + drawH * 0.11f),
-    size = Size(drawW * 0.46f, drawH * 0.08f),
+    color = Color.Black.copy(alpha = 0.26f * alpha * shadowAlpha),
+    topLeft = Offset(center.x - shadowW * 0.5f * shadowScale, groundY - shadowH * 0.5f * shadowScale),
+    size = Size(shadowW * shadowScale, shadowH * shadowScale),
   )
 
-  val totalLeanDeg = leanDeg + walkWaddleDeg
+  // 2. Motion dynamics matching PassengerCrowd3D
+  val walkBob: Float
+  val legSwing: Float
+  val armSwing: Float
+
+  if (isHopping) {
+    walkBob = 0f
+    legSwing = 0.45f
+    armSwing = -0.85f
+  } else if (isWalking) {
+    val stride = beatPhase * 2f * PI.toFloat()
+    legSwing = sin(stride) * 0.78f
+    armSwing = sin(stride) * 0.68f
+    walkBob = -abs(sin(stride)) * (charScale * 0.08f)
+  } else {
+    walkBob = 0f
+    legSwing = 0f
+    armSwing = 0.06f
+  }
+
+  // 3. 3D Color Ramp
+  val highlightPeak =
+    if (color == VehicleColor.WHITE) Color.White
+    else lerp(color.highlight, Color.White, 0.40f)
+  val colorHigh = color.highlight
+  val colorMid = color.passengerFill
+  val colorShade = color.shade
+  val colorDeep = lerp(color.shade, Color.Black, 0.26f)
+
+  // Forward & lateral directions in oblique projection (foreshortened along depth)
+  val cosT = cos(facingAngleRad)
+  val sinT = sin(facingAngleRad)
+  val fX = cosT
+  val fY = sinT * 0.62f
+  val rX = -sinT
+  val rY = cosT * 0.62f
+
+  val pivot = Offset(center.x, groundY)
   withTransform({
-    translate(center.x, center.y + walkBob)
-    if (totalLeanDeg != 0f) rotate(degrees = totalLeanDeg, pivot = Offset(0f, drawH * 0.16f))
-    scale(
-      scaleX = (if (flipHorizontal) -1f else 1f) * animScaleX,
-      scaleY = animBounceY,
-      pivot = Offset(0f, drawH * 0.16f),
-    )
+    if (leanDeg != 0f) rotate(degrees = leanDeg, pivot = pivot)
+    if (bounceScaleY != 1f) scale(scaleX = 1f, scaleY = bounceScaleY, pivot = pivot)
   }) {
-    if (kotlin.math.abs(headScale - 1f) < 0.005f) {
-      drawImage(
-        image = sprite,
-        srcOffset = IntOffset(frameCol * cellW, safeRow * cellH),
-        srcSize = IntSize(cellW, cellH),
-        dstOffset = IntOffset((-drawW * 0.5f).roundToInt(), (-drawH * 0.80f).roundToInt()),
-        dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), drawH.roundToInt().coerceAtLeast(1)),
-        alpha = alpha,
-      )
+    val hipY = groundY - legLen * 0.85f + walkBob
+    val torsoY = hipY - torsoH * 0.42f
+    val shoulderY = torsoY - torsoH * 0.26f
+    val headY = torsoY - torsoH * 0.46f - headR * 0.64f
+
+    val leftHip = Offset(center.x - rX * hipOffset, hipY - rY * hipOffset)
+    val rightHip = Offset(center.x + rX * hipOffset, hipY + rY * hipOffset)
+
+    val leftShoulder = Offset(center.x - rX * shoulderOffset, shoulderY - rY * shoulderOffset)
+    val rightShoulder = Offset(center.x + rX * shoulderOffset, shoulderY + rY * shoulderOffset)
+
+    val leftFoot: Offset
+    val rightFoot: Offset
+    val leftHand: Offset
+    val rightHand: Offset
+
+    if (isHopping) {
+      val jumpArmDist = -armLen * 0.75f
+      val jumpArmDrop = armLen * 0.45f
+      leftHand = Offset(leftShoulder.x + fX * jumpArmDist, leftShoulder.y + jumpArmDrop + fY * jumpArmDist)
+      rightHand = Offset(rightShoulder.x + fX * jumpArmDist, rightShoulder.y + jumpArmDrop + fY * jumpArmDist)
+      val jumpLegDist = -legLen * 0.55f
+      val jumpLegDrop = legLen * 0.70f
+      leftFoot = Offset(leftHip.x + fX * jumpLegDist, leftHip.y + jumpLegDrop + fY * jumpLegDist)
+      rightFoot = Offset(rightHip.x + fX * jumpLegDist, rightHip.y + jumpLegDrop + fY * jumpLegDist)
     } else {
-      val splitSrcY = (cellH * 0.50f).roundToInt().coerceIn(1, cellH - 1)
-      val bodyDstH = (drawH * 0.50f).roundToInt().coerceAtLeast(1)
-      val neckY = -drawH * 0.30f
-      drawImage(
-        image = sprite,
-        srcOffset = IntOffset(frameCol * cellW, safeRow * cellH + splitSrcY),
-        srcSize = IntSize(cellW, cellH - splitSrcY),
-        dstOffset = IntOffset((-drawW * 0.5f).roundToInt(), neckY.roundToInt()),
-        dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), bodyDstH),
-        alpha = alpha,
-      )
-      val headW = drawW * headScale
-      val headH = drawH * 0.50f * headScale
-      drawImage(
-        image = sprite,
-        srcOffset = IntOffset(frameCol * cellW, safeRow * cellH),
-        srcSize = IntSize(cellW, splitSrcY),
-        dstOffset = IntOffset((-headW * 0.5f).roundToInt(), (neckY - headH).roundToInt()),
-        dstSize = IntSize(headW.roundToInt().coerceAtLeast(1), (headH + 1.5f).roundToInt().coerceAtLeast(1)),
+      val legSwingDist = sin(legSwing) * legLen
+      val legDrop = cos(legSwing) * legLen
+      leftFoot = Offset(leftHip.x + fX * legSwingDist, leftHip.y + legDrop + fY * legSwingDist)
+      rightFoot = Offset(rightHip.x - fX * legSwingDist, rightHip.y + legDrop - fY * legSwingDist)
+
+      val armSwingDist = sin(armSwing) * armLen
+      val armDrop = cos(armSwing) * armLen
+      leftHand = Offset(leftShoulder.x - fX * armSwingDist, leftShoulder.y + armDrop - fY * armSwingDist)
+      rightHand = Offset(rightShoulder.x + fX * armSwingDist, rightShoulder.y + armDrop + fY * armSwingDist)
+    }
+
+    // Depth sorting: parts with smaller screen Y are further away (drawn behind)
+    val leftLegIsBack = leftHip.y <= rightHip.y
+    val leftArmIsBack = leftShoulder.y <= rightShoulder.y
+
+    fun drawLeg(hip: Offset, foot: Offset) {
+      drawLine(
+        brush = Brush.linearGradient(
+          colors = listOf(colorHigh, colorMid, colorShade),
+          start = hip,
+          end = foot,
+        ),
+        start = hip,
+        end = foot,
+        strokeWidth = legW,
+        cap = StrokeCap.Round,
         alpha = alpha,
       )
     }
+
+    fun drawArm(shoulder: Offset, hand: Offset) {
+      drawLine(
+        brush = Brush.linearGradient(
+          colors = listOf(colorHigh, colorMid, colorShade),
+          start = shoulder,
+          end = hand,
+        ),
+        start = shoulder,
+        end = hand,
+        strokeWidth = armW,
+        cap = StrokeCap.Round,
+        alpha = alpha,
+      )
+    }
+
+    // 1. Back Leg
+    if (leftLegIsBack) drawLeg(leftHip, leftFoot) else drawLeg(rightHip, rightFoot)
+
+    // 2. Back Arm
+    if (leftArmIsBack) drawArm(leftShoulder, leftHand) else drawArm(rightShoulder, rightHand)
+
+    // 3. Torso Capsule
+    val torsoLightCenter = Offset(center.x + torsoW * 0.16f, torsoY - torsoH * 0.20f)
+    drawRoundRect(
+      brush = Brush.radialGradient(
+        colors = listOf(highlightPeak, colorHigh, colorMid, colorShade, colorDeep),
+        center = torsoLightCenter,
+        radius = (torsoW * 1.05f).coerceAtLeast(1f),
+      ),
+      topLeft = Offset(center.x - torsoW * 0.5f, torsoY - torsoH * 0.5f),
+      size = Size(torsoW, torsoH),
+      cornerRadius = CornerRadius(torsoW * 0.48f, torsoW * 0.48f),
+      alpha = alpha,
+    )
+
+    // 4. Front Leg
+    if (!leftLegIsBack) drawLeg(leftHip, leftFoot) else drawLeg(rightHip, rightFoot)
+
+    // 5. Front Arm
+    if (!leftArmIsBack) drawArm(leftShoulder, leftHand) else drawArm(rightShoulder, rightHand)
+
+    // 6. Head Sphere
+    val headCenter = Offset(center.x, headY)
+    val lightCenter = Offset(headCenter.x + headR * 0.26f, headCenter.y - headR * 0.30f)
+
+    // Chin drop shadow onto torso
+    drawCircle(
+      color = colorDeep.copy(alpha = 0.34f * alpha),
+      radius = headR * 0.88f,
+      center = Offset(headCenter.x, headCenter.y + headR * 0.20f),
+    )
+
+    // 3D Sphere
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(highlightPeak, colorHigh, colorMid, colorShade),
+        center = lightCenter,
+        radius = headR * 1.35f,
+      ),
+      radius = headR,
+      center = headCenter,
+      alpha = alpha,
+    )
+
+    // Specular shine gleam dot
+    drawCircle(
+      color = Color.White.copy(alpha = 0.52f * alpha),
+      radius = (headR * 0.22f).coerceAtLeast(1f),
+      center = lightCenter,
+    )
   }
 }
 
@@ -760,10 +849,11 @@ fun ConveyorTrackView(
 
         for (item in renderList) {
           val p = item.passenger
-          val sprite = assets.getPassengerSprite(p.color) ?: continue
+          val sprite = assets.getPassengerSprite(p.color)
           val (sCols, sRows) = assets.getPassengerGrid(p.color)
           val pose = POSE_LEVEL2_FRONT
           val beat = (conveyorOffsetPx * 0.068f) + (p.rowGroupId % 2) * 0.5f
+          val facingRad = atan2(item.sample.ty, item.sample.tx)
 
           drawPassengerAsset(
             sprite = sprite,
@@ -773,6 +863,7 @@ fun ConveyorTrackView(
             textMeasurer = textMeasurer,
             uniformScale = item.scale,
             pose = pose,
+            facingAngleRad = facingRad,
             beatPhase = beat,
             sheetCols = sCols,
             sheetRows = sRows,
@@ -856,6 +947,7 @@ fun WaitingSlotsRow(
   isVipSelectionActive: Boolean = false,
   onSlotTap: (Int) -> Unit,
   modifier: Modifier = Modifier,
+  useWinterSlotLayout: Boolean = false,
 ) {
   val assets = rememberAssetManager()
   val textMeasurer = rememberTextMeasurer()
@@ -866,95 +958,167 @@ fun WaitingSlotsRow(
     val bayWidth = (w * 0.095f).coerceAtLeast(34.dp)
     val bayHeight = (h * 0.090f).coerceAtLeast(64.dp)
     val closeFraction = DEPART_CLOSE_FRACTION
+    val activeCardCenterYNorm = slotCardCenterYNorm(useWinterSlotLayout)
+    val activeSlotCenterYNorm = slotCenterYNorm(useWinterSlotLayout)
+    val activeCardTiltDeg = slotCardTiltDeg(useWinterSlotLayout)
 
     // Cover baked '+' stands on unlocked locked-slots with exact replicas of stands 1..4
     if (slots.any { it.kind == SlotKind.LOCKED && it.unlocked }) {
       Canvas(modifier = Modifier.fillMaxSize()) {
         val cw = size.width
         val ch = size.height
-        val cardW = cw * 0.0760f
-        val cardH = ch * 0.0725f
-        val borderInset = (cardW * 0.056f).coerceAtLeast(1.8.dp.toPx())
+        val cardW = if (useWinterSlotLayout) cw * 0.0750f else cw * 0.0760f
+        val cardH = if (useWinterSlotLayout) ch * 0.0596f else ch * 0.0725f
+        val borderInset =
+          if (useWinterSlotLayout) (cardW * 0.058f).coerceAtLeast(1.7.dp.toPx())
+          else (cardW * 0.056f).coerceAtLeast(1.8.dp.toPx())
         val innerW = (cardW - borderInset * 2f).coerceAtLeast(1f)
         val innerH = (cardH - borderInset * 2f).coerceAtLeast(1f)
 
-        // Pass 1: Completely erase the baked '+' card + dashed border & shadow in native FillBounds space (941x1672)
-        // Strictly clip below y=539.5 (the yellow strip ends at y=536, baked '+' cards start at y=544)
-        val coverW941 = 941f * 0.0995f
-        val coverH1672 = 1672f * 0.0795f
-        val bakedCy1672 = 1672f * 0.3622f
-        withTransform({
-          scale(scaleX = cw / 941f, scaleY = ch / 1672f, pivot = Offset.Zero)
-        }) {
-          clipRect(left = 0f, top = 539.5f, right = 941f, bottom = 700f) {
-            for (slot in slots) {
-              if (slot.kind != SlotKind.LOCKED || !slot.unlocked) continue
-              val bakedCx941 =
-                when (slot.index) {
-                  5 -> 941f * 0.6350f
-                  6 -> 941f * 0.7391f
-                  7 -> 941f * 0.8438f
-                  else -> continue
-                }
+        // Pass 1: Completely erase the baked '+' card + dashed border & shadow
+        if (useWinterSlotLayout) {
+          for (slot in slots) {
+            if (slot.kind != SlotKind.LOCKED || !slot.unlocked) continue
+            val scx = slotCenterXNorm(slot.index, true) * cw
+            val scy = activeCardCenterYNorm * ch
+            withTransform({
+              translate(scx, scy)
+              rotate(activeCardTiltDeg, pivot = Offset.Zero)
+            }) {
+              val eraseW = cardW * 1.28f
+              val eraseH = cardH * 1.18f
+              drawRoundRect(
+                brush =
+                  Brush.verticalGradient(
+                    colors = listOf(Color(0xFFAAC2DA), Color(0xFFAFC4DF)),
+                    startY = -eraseH * 0.5f,
+                    endY = eraseH * 0.5f,
+                  ),
+                topLeft = Offset(-eraseW * 0.5f, -eraseH * 0.5f),
+                size = Size(eraseW, eraseH),
+                cornerRadius = CornerRadius(cardW * 0.24f),
+              )
+            }
+          }
+        } else {
+          // Strictly clip below y=539.5 (the yellow strip ends at y=536, baked '+' cards start at y=544)
+          val coverW941 = 941f * 0.0995f
+          val coverH1672 = 1672f * 0.0795f
+          val bakedCy1672 = 1672f * 0.3622f
+          withTransform({
+            scale(scaleX = cw / 941f, scaleY = ch / 1672f, pivot = Offset.Zero)
+          }) {
+            clipRect(left = 0f, top = 539.5f, right = 941f, bottom = 700f) {
+              for (slot in slots) {
+                if (slot.kind != SlotKind.LOCKED || !slot.unlocked) continue
+                val bakedCx941 =
+                  when (slot.index) {
+                    5 -> 941f * 0.6350f
+                    6 -> 941f * 0.7391f
+                    7 -> 941f * 0.8438f
+                    else -> continue
+                  }
 
-              withTransform({
-                translate(bakedCx941, bakedCy1672)
-                rotate(-17.2f, pivot = Offset.Zero)
-              }) {
-                drawRoundRect(
-                  brush =
-                    Brush.verticalGradient(
-                      colors = listOf(Color(0xFF8A9BBD), Color(0xFF8B9CBD), Color(0xFF8D9DBF)),
-                      startY = -coverH1672 * 0.5f,
-                      endY = coverH1672 * 0.5f,
-                    ),
-                  topLeft = Offset(-coverW941 * 0.5f, -coverH1672 * 0.5f),
-                  size = Size(coverW941, coverH1672),
-                  cornerRadius = CornerRadius(coverW941 * 0.18f),
-                )
+                withTransform({
+                  translate(bakedCx941, bakedCy1672)
+                  rotate(-17.2f, pivot = Offset.Zero)
+                }) {
+                  drawRoundRect(
+                    brush =
+                      Brush.verticalGradient(
+                        colors = listOf(Color(0xFF8A9BBD), Color(0xFF8B9CBD), Color(0xFF8D9DBF)),
+                        startY = -coverH1672 * 0.5f,
+                        endY = coverH1672 * 0.5f,
+                      ),
+                    topLeft = Offset(-coverW941 * 0.5f, -coverH1672 * 0.5f),
+                    size = Size(coverW941, coverH1672),
+                    cornerRadius = CornerRadius(coverW941 * 0.18f),
+                  )
+                }
               }
             }
           }
         }
 
-        // Pass 2: Draw crisp white-bordered navy stand replicas identical to stands 1..4
+        // Pass 2: Draw exact stand replicas identical to stands 1..4
         for (slot in slots) {
           if (slot.kind != SlotKind.LOCKED || !slot.unlocked) continue
-          val scx = slotCenterXNorm(slot.index) * cw
-          val scy = SLOT_CARD_CENTER_Y_NORM * ch
+          val scx = slotCenterXNorm(slot.index, useWinterSlotLayout) * cw
+          val scy = activeCardCenterYNorm * ch
 
           withTransform({
             translate(scx, scy)
-            rotate(SLOT_CARD_TILT_DEG, pivot = Offset.Zero)
+            rotate(activeCardTiltDeg, pivot = Offset.Zero)
           }) {
-            // Subtle outer shadow rim matching stands 1..4
-            drawRoundRect(
-              color = Color(0xFF566B9B),
-              topLeft = Offset(-cardW * 0.5f - 0.6.dp.toPx(), -cardH * 0.5f - 0.6.dp.toPx()),
-              size = Size(cardW + 1.4.dp.toPx(), cardH + 2.0.dp.toPx()),
-              cornerRadius = CornerRadius(cardW * 0.24f),
-            )
+            if (useWinterSlotLayout) {
+              // Subtle slate outline matching winter stands 1..4
+              drawRoundRect(
+                color = Color(0xFF5A678D),
+                topLeft = Offset(-cardW * 0.5f - 0.5.dp.toPx(), -cardH * 0.5f - 0.3.dp.toPx()),
+                size = Size(cardW + 1.1.dp.toPx(), cardH + 1.2.dp.toPx()),
+                cornerRadius = CornerRadius(cardW * 0.23f),
+              )
 
-            // Crisp white outer frame identical to stands 1..4
-            drawRoundRect(
-              color = Color(0xFFF6FAFF),
-              topLeft = Offset(-cardW * 0.5f, -cardH * 0.5f),
-              size = Size(cardW, cardH),
-              cornerRadius = CornerRadius(cardW * 0.23f),
-            )
+              // Soft lavender-ice bevel frame matching winter stands 1..4
+              drawRoundRect(
+                color = Color(0xFFC6D4F5),
+                topLeft = Offset(-cardW * 0.5f, -cardH * 0.5f),
+                size = Size(cardW, cardH),
+                cornerRadius = CornerRadius(cardW * 0.22f),
+              )
 
-            // Deep royal-navy interior identical to stands 1..4 (#152B8A)
-            drawRoundRect(
-              brush =
-                Brush.verticalGradient(
-                  colors = listOf(Color(0xFF152C8E), Color(0xFF152B8A), Color(0xFF142784)),
-                  startY = -innerH * 0.5f,
-                  endY = innerH * 0.5f,
-                ),
-              topLeft = Offset(-innerW * 0.5f, -innerH * 0.5f),
-              size = Size(innerW, innerH),
-              cornerRadius = CornerRadius(innerW * 0.19f),
-            )
+              // Thin inner shadow lip
+              val lipW = (cardW - borderInset * 1.25f).coerceAtLeast(1f)
+              val lipH = (cardH - borderInset * 1.25f).coerceAtLeast(1f)
+              drawRoundRect(
+                color = Color(0xFF1D2545),
+                topLeft = Offset(-lipW * 0.5f, -lipH * 0.5f),
+                size = Size(lipW, lipH),
+                cornerRadius = CornerRadius(lipW * 0.19f),
+              )
+
+              // Deep slate-navy interior matching winter stands 1..4 (#2E3758)
+              drawRoundRect(
+                brush =
+                  Brush.verticalGradient(
+                    colors = listOf(Color(0xFF2E3758), Color(0xFF303759), Color(0xFF2C3456)),
+                    startY = -innerH * 0.5f,
+                    endY = innerH * 0.5f,
+                  ),
+                topLeft = Offset(-innerW * 0.5f, -innerH * 0.5f),
+                size = Size(innerW, innerH),
+                cornerRadius = CornerRadius(innerW * 0.18f),
+              )
+            } else {
+              // Subtle outer shadow rim matching stands 1..4
+              drawRoundRect(
+                color = Color(0xFF566B9B),
+                topLeft = Offset(-cardW * 0.5f - 0.6.dp.toPx(), -cardH * 0.5f - 0.6.dp.toPx()),
+                size = Size(cardW + 1.4.dp.toPx(), cardH + 2.0.dp.toPx()),
+                cornerRadius = CornerRadius(cardW * 0.24f),
+              )
+
+              // Crisp white outer frame identical to stands 1..4
+              drawRoundRect(
+                color = Color(0xFFF6FAFF),
+                topLeft = Offset(-cardW * 0.5f, -cardH * 0.5f),
+                size = Size(cardW, cardH),
+                cornerRadius = CornerRadius(cardW * 0.23f),
+              )
+
+              // Deep royal-navy interior identical to stands 1..4 (#152B8A)
+              drawRoundRect(
+                brush =
+                  Brush.verticalGradient(
+                    colors = listOf(Color(0xFF152C8E), Color(0xFF152B8A), Color(0xFF142784)),
+                    startY = -innerH * 0.5f,
+                    endY = innerH * 0.5f,
+                  ),
+                topLeft = Offset(-innerW * 0.5f, -innerH * 0.5f),
+                size = Size(innerW, innerH),
+                cornerRadius = CornerRadius(innerW * 0.19f),
+              )
+            }
           }
         }
       }
@@ -962,8 +1126,8 @@ fun WaitingSlotsRow(
 
     for (slot in slots) {
       val occupant = slot.occupantVehicleId?.let { id -> vehicles.firstOrNull { it.id == id } }
-      val cx = w * slotCenterXNorm(slot.index)
-      val cy = h * SLOT_CENTER_Y_NORM
+      val cx = w * slotCenterXNorm(slot.index, useWinterSlotLayout)
+      val cy = h * activeSlotCenterYNorm
       val showOccupant = occupant != null && occupant.stage == VehicleStage.PARKED
 
       Box(
@@ -1049,6 +1213,7 @@ fun WaitingSlotsRow(
                   slotIndex = slot.index,
                   capacity = occupant.capacity,
                   arriveScale = arriveScale,
+                  useWinterSlotLayout = useWinterSlotLayout,
                 )
               val dx = layout.centerX - cx.toPx()
               val dy = layout.centerY - cy.toPx()
@@ -1077,11 +1242,11 @@ fun WaitingSlotsRow(
       if (showOccupant) {
         val remaining = (occupant.capacity - occupant.boardedCount).coerceAtLeast(0)
         val cardH = h * 0.0725f
-        val tiltRad = (SLOT_CARD_TILT_DEG * PI / 180.0).toFloat()
+        val tiltRad = (activeCardTiltDeg * PI / 180.0).toFloat()
         val pillW = w * 0.088f
         val pillH = (pillW * (19f / 60f)).coerceAtLeast(13.dp)
         val bottomCx = cx - cardH * 0.5f * sin(tiltRad)
-        val bottomY = h * SLOT_CARD_CENTER_Y_NORM + cardH * 0.5f * cos(tiltRad) + 2.dp
+        val bottomY = h * activeCardCenterYNorm + cardH * 0.5f * cos(tiltRad) + 2.dp
         BusSeatCounterPill(
           countText = remaining.toString(),
           busColor = occupant.color,
@@ -1201,10 +1366,13 @@ fun ParkingLotCanvas(
   isOrthographicLot: Boolean = false,
   isVipSelectionActive: Boolean = false,
   uprightMysteryGlyph: Boolean = true,
+  useWinterSlotLayout: Boolean = false,
 ) {
   val assets = rememberAssetManager()
   val textMeasurer = rememberTextMeasurer()
   val tutorialHandBitmap = ImageBitmap.imageResource(id = R.drawable.ic_tutorial_hand)
+  val purpleTunnelBitmap = ImageBitmap.imageResource(id = R.drawable.img_tunnel_portal_purple)
+  val purpleTunnelFrameBitmap = ImageBitmap.imageResource(id = R.drawable.img_tunnel_portal_purple_frame)
   val infiniteTransition = rememberInfiniteTransition(label = "tutorial_pulse")
   val handBob by
     infiniteTransition.animateFloat(
@@ -1220,7 +1388,7 @@ fun ParkingLotCanvas(
         Modifier
           .fillMaxSize()
           .testTag("parking_lot_canvas")
-          .pointerInput(gridCols, gridRows, isOrthographicLot) {
+          .pointerInput(gridCols, gridRows, isOrthographicLot, useWinterSlotLayout) {
             detectTapGestures { offset ->
               val m =
                 computeLotMetrics(
@@ -1230,6 +1398,7 @@ fun ParkingLotCanvas(
                   gridRows,
                   density,
                   isOrthographic = isOrthographicLot,
+                  useWinterSlotLayout = useWinterSlotLayout,
                 )
               val (gx, gy) = m.screenToIso(offset.x, offset.y)
               onLotTap(gx, gy)
@@ -1244,21 +1413,72 @@ fun ParkingLotCanvas(
           gridRows,
           density,
           isOrthographic = isOrthographicLot,
+          useWinterSlotLayout = useWinterSlotLayout,
         )
       val cellPx = m.cellPx
 
+      val indoorAspectH =
+        purpleTunnelBitmap.height.toFloat() / purpleTunnelBitmap.width.toFloat().coerceAtLeast(1f)
+      val indoorPortalW = cellPx * 1.66f
+      val indoorPortalH = indoorPortalW * indoorAspectH
+      val spawningByTunnelId =
+        vehicles
+          .filter { it.stage == VehicleStage.SPAWNING_FROM_TUNNEL && it.sourceTunnelId != null }
+          .associateBy { it.sourceTunnelId!! }
+      val visibleIndoorTunnels =
+        tunnels.filter { t ->
+          t.portalX != null &&
+            t.portalY != null &&
+            (t.queue.isNotEmpty() || spawningByTunnelId.containsKey(t.id))
+        }
+      val indoorById = visibleIndoorTunnels.associateBy { it.id }
+      val usesDirectionalGarages = visibleIndoorTunnels.any { it.spawnDirection != Direction.DOWN }
+
+      // Layer 1: Side-edge tunnels + dark cave backdrop of active indoor tunnels (drawn BEHIND buses)
       for (tunnel in tunnels) {
-        val tGx = if (tunnel.side == TunnelSide.LEFT) -0.45f else gridCols + 0.45f
-        val tGy = tunnel.row + 0.5f
-        val tPos = m.isoToScreen(tGx, tGy)
-        drawIsoTunnelPortal(
-          tunnel = tunnel,
-          center = tPos,
-          cellSize = cellPx,
-          textMeasurer = textMeasurer,
-        )
+        if (tunnel.portalX == null || tunnel.portalY == null) {
+          val tGx = if (tunnel.side == TunnelSide.LEFT) -0.45f else gridCols + 0.45f
+          val tGy = tunnel.row + 0.5f
+          val tPos = m.isoToScreen(tGx, tGy)
+          drawIsoTunnelPortal(
+            tunnel = tunnel,
+            center = tPos,
+            cellSize = cellPx,
+            textMeasurer = textMeasurer,
+          )
+        }
+      }
+      for (tunnel in visibleIndoorTunnels) {
+        val px = tunnel.portalX ?: continue
+        val py = tunnel.portalY ?: continue
+        val spawningBus = spawningByTunnelId[tunnel.id]
+        val fadeAlpha =
+          if (tunnel.queue.isEmpty() && spawningBus != null && spawningBus.animProgress >= 0.72f) {
+            ((1f - spawningBus.animProgress) / 0.28f).coerceIn(0f, 1f)
+          } else {
+            1f
+          }
+        val tPos = m.isoToScreen(px, py)
+        if (usesDirectionalGarages) {
+          drawDirectionalIndoorGarageBack(
+            direction = tunnel.spawnDirection,
+            center = tPos,
+            cellSize = cellPx,
+            fadeAlpha = fadeAlpha,
+          )
+        } else {
+          val left = tPos.x - indoorPortalW * 0.5f
+          val top = tPos.y - indoorPortalH * 0.5f
+          drawImage(
+            image = purpleTunnelBitmap,
+            dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+            dstSize = IntSize(indoorPortalW.roundToInt().coerceAtLeast(1), indoorPortalH.roundToInt().coerceAtLeast(1)),
+            alpha = fadeAlpha,
+          )
+        }
       }
 
+      // Layer 2: Lot vehicles (emerging tunnel buses are clipped cleanly so their rear stays inside)
       val lotVehicles =
         vehicles
           .filter {
@@ -1314,29 +1534,115 @@ fun ParkingLotCanvas(
           )
         }
 
-        if (isOrthographicLot) {
-          drawOrthoLotBusSprite(
-            assets = assets,
-            textMeasurer = textMeasurer,
-            v = v,
-            center = Offset(cx, cy),
-            cellPx = cellPx,
-            angleOverrideDeg = v.shuffleRenderAngleDeg,
-            uprightMysteryGlyph = uprightMysteryGlyph,
-          )
+        val srcIndoorTunnel =
+          if (v.stage == VehicleStage.SPAWNING_FROM_TUNNEL && v.sourceTunnelId != null) {
+            indoorById[v.sourceTunnelId]
+          } else {
+            null
+          }
+
+        val drawThisVehicle: DrawScope.() -> Unit = {
+          if (isOrthographicLot) {
+            drawOrthoLotBusSprite(
+              assets = assets,
+              textMeasurer = textMeasurer,
+              v = v,
+              center = Offset(cx, cy),
+              cellPx = cellPx,
+              angleOverrideDeg = v.shuffleRenderAngleDeg,
+              uprightMysteryGlyph = uprightMysteryGlyph,
+            )
+          } else {
+            drawIsoLotBusSprite(
+              assets = assets,
+              textMeasurer = textMeasurer,
+              v = v,
+              center = Offset(cx, cy),
+              cellPx = cellPx,
+              angleOverrideDeg = v.shuffleRenderAngleDeg,
+            )
+          }
+        }
+
+        if (srcIndoorTunnel?.portalX != null && srcIndoorTunnel.portalY != null) {
+          val tCenter = m.isoToScreen(srcIndoorTunnel.portalX, srcIndoorTunnel.portalY)
+          if (usesDirectionalGarages) {
+            when (srcIndoorTunnel.spawnDirection) {
+              Direction.UP ->
+                clipRect(
+                  left = 0f,
+                  top = 0f,
+                  right = size.width,
+                  bottom = (tCenter.y + cellPx * 0.36f).coerceIn(0f, size.height),
+                ) { drawThisVehicle() }
+              Direction.DOWN ->
+                clipRect(
+                  left = 0f,
+                  top = (tCenter.y - cellPx * 0.36f).coerceIn(0f, size.height),
+                  right = size.width,
+                  bottom = size.height,
+                ) { drawThisVehicle() }
+              Direction.LEFT ->
+                clipRect(
+                  left = 0f,
+                  top = 0f,
+                  right = (tCenter.x + cellPx * 0.36f).coerceIn(0f, size.width),
+                  bottom = size.height,
+                ) { drawThisVehicle() }
+              Direction.RIGHT ->
+                clipRect(
+                  left = (tCenter.x - cellPx * 0.36f).coerceIn(0f, size.width),
+                  top = 0f,
+                  right = size.width,
+                  bottom = size.height,
+                ) { drawThisVehicle() }
+              else -> drawThisVehicle()
+            }
+          } else {
+            val tTop = tCenter.y - indoorPortalH * 0.5f
+            val clipTopPx = (tTop + indoorPortalH * 0.52f).coerceIn(0f, size.height)
+            clipRect(left = 0f, top = clipTopPx, right = size.width, bottom = size.height) {
+              drawThisVehicle()
+            }
+          }
         } else {
-          drawIsoLotBusSprite(
-            assets = assets,
-            textMeasurer = textMeasurer,
-            v = v,
-            center = Offset(cx, cy),
-            cellPx = cellPx,
-            angleOverrideDeg = v.shuffleRenderAngleDeg,
-          )
+          drawThisVehicle()
         }
 
         if (tutorialVehicleId == v.id && (v.stage == VehicleStage.IN_LOT || v.stage == VehicleStage.INTRO_SLIDING)) {
           tutorialTargetCenter = Offset(cx, cy)
+        }
+      }
+
+      // Layer 3: Foreground tunnel roof & doorway arch + count badge
+      for (tunnel in visibleIndoorTunnels) {
+        val px = tunnel.portalX ?: continue
+        val py = tunnel.portalY ?: continue
+        val spawningBus = spawningByTunnelId[tunnel.id]
+        val fadeAlpha =
+          if (tunnel.queue.isEmpty() && spawningBus != null && spawningBus.animProgress >= 0.72f) {
+            ((1f - spawningBus.animProgress) / 0.28f).coerceIn(0f, 1f)
+          } else {
+            1f
+          }
+        val tPos = m.isoToScreen(px, py)
+        if (usesDirectionalGarages) {
+          drawDirectionalIndoorGarageShell(
+            tunnel = tunnel,
+            center = tPos,
+            cellSize = cellPx,
+            textMeasurer = textMeasurer,
+            fadeAlpha = fadeAlpha,
+          )
+        } else {
+          drawIndoorPurpleTunnelPortal(
+            tunnel = tunnel,
+            tunnelFrameBitmap = purpleTunnelFrameBitmap,
+            center = tPos,
+            cellSize = cellPx,
+            textMeasurer = textMeasurer,
+            fadeAlpha = fadeAlpha,
+          )
         }
       }
 
@@ -1414,6 +1720,438 @@ private fun DrawScope.drawIsoTunnelPortal(
   drawText(
     textLayoutResult = countLayout,
     topLeft = Offset(badgeCenter.x - countLayout.size.width / 2f, badgeCenter.y - countLayout.size.height / 2f),
+  )
+}
+
+private fun DrawScope.drawIndoorPurpleTunnelPortal(
+  tunnel: TunnelState,
+  tunnelFrameBitmap: ImageBitmap,
+  center: Offset,
+  cellSize: Float,
+  textMeasurer: TextMeasurer,
+  fadeAlpha: Float = 1f,
+) {
+  val aspectH = tunnelFrameBitmap.height.toFloat() / tunnelFrameBitmap.width.toFloat().coerceAtLeast(1f)
+  val portalW = cellSize * 1.66f
+  val portalH = portalW * aspectH
+  val left = center.x - portalW * 0.5f
+  val top = center.y - portalH * 0.5f
+
+  drawImage(
+    image = tunnelFrameBitmap,
+    dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+    dstSize = IntSize(portalW.roundToInt().coerceAtLeast(1), portalH.roundToInt().coerceAtLeast(1)),
+    alpha = fadeAlpha,
+  )
+
+  if (tunnel.queue.isEmpty()) return
+
+  val badgeSize = cellSize * 0.48f
+  val badgeTopLeft = Offset(left - badgeSize * 0.14f, top - badgeSize * 0.08f)
+  val corner = CornerRadius(badgeSize * 0.28f)
+  val badgeColor = Color(0xFFE05D38)
+
+  drawRoundRect(
+    color = Color.Black.copy(alpha = 0.26f * fadeAlpha),
+    topLeft = Offset(badgeTopLeft.x + 1.dp.toPx(), badgeTopLeft.y + 1.5.dp.toPx()),
+    size = Size(badgeSize, badgeSize),
+    cornerRadius = corner,
+  )
+  drawRoundRect(
+    color = badgeColor.copy(alpha = fadeAlpha),
+    topLeft = badgeTopLeft,
+    size = Size(badgeSize, badgeSize),
+    cornerRadius = corner,
+  )
+  drawRoundRect(
+    color = Color.White.copy(alpha = fadeAlpha),
+    topLeft = badgeTopLeft,
+    size = Size(badgeSize, badgeSize),
+    cornerRadius = corner,
+    style = Stroke(width = 1.8.dp.toPx()),
+  )
+  drawRoundRect(
+    color = OutlineInk.copy(alpha = fadeAlpha),
+    topLeft = badgeTopLeft,
+    size = Size(badgeSize, badgeSize),
+    cornerRadius = corner,
+    style = Stroke(width = 0.9.dp.toPx()),
+  )
+
+  val fontSizeSp = (cellSize * 0.29f / density).coerceIn(10f, 16f)
+  val countText = tunnel.queue.size.toString()
+  val countLayout =
+    textMeasurer.measure(
+      text = countText,
+      style =
+        TextStyle(
+          fontFamily = FredokaFontFamily,
+          fontWeight = FontWeight.Bold,
+          fontSize = fontSizeSp.sp,
+          color = Color.White,
+        ),
+    )
+  val textTopLeft =
+    Offset(
+      badgeTopLeft.x + (badgeSize - countLayout.size.width) * 0.5f,
+      badgeTopLeft.y + (badgeSize - countLayout.size.height) * 0.5f,
+    )
+  drawText(
+    textLayoutResult = countLayout,
+    color = OutlineInk.copy(alpha = fadeAlpha),
+    topLeft = Offset(textTopLeft.x + 0.8.dp.toPx(), textTopLeft.y + 0.8.dp.toPx()),
+  )
+  drawText(
+    textLayoutResult = countLayout,
+    alpha = fadeAlpha,
+    topLeft = textTopLeft,
+  )
+}
+
+private fun DrawScope.drawDirectionalIndoorGarageBack(
+  direction: Direction,
+  center: Offset,
+  cellSize: Float,
+  fadeAlpha: Float = 1f,
+) {
+  val isHoriz = direction == Direction.LEFT || direction == Direction.RIGHT
+  val domeW = cellSize * (if (isHoriz) 1.32f else 1.38f)
+  val domeH = cellSize * (if (isHoriz) 1.34f else 1.24f)
+  val left = center.x - domeW * 0.5f
+  val top = center.y - domeH * 0.5f
+
+  // Soft ground drop shadow beneath garage footprint
+  drawRoundRect(
+    color = Color(0xFF1F2A44).copy(alpha = 0.24f * fadeAlpha),
+    topLeft = Offset(left - 1.dp.toPx(), top + 2.5.dp.toPx()),
+    size = Size(domeW + 2.dp.toPx(), domeH + 2.dp.toPx()),
+    cornerRadius = CornerRadius(domeW * 0.22f),
+  )
+
+  // Deep dark doorway cavity behind emerging bus rear
+  val cavInsetX = domeW * 0.14f
+  val cavInsetY = domeH * 0.14f
+  val cavLeft =
+    when (direction) {
+      Direction.LEFT -> left - cellSize * 0.04f
+      Direction.RIGHT -> left + domeW * 0.26f
+      else -> left + cavInsetX
+    }
+  val cavTop =
+    when (direction) {
+      Direction.UP -> top - cellSize * 0.04f
+      Direction.DOWN -> top + domeH * 0.26f
+      else -> top + cavInsetY
+    }
+  val cavW =
+    when (direction) {
+      Direction.LEFT, Direction.RIGHT -> domeW * 0.72f
+      else -> domeW - cavInsetX * 2f
+    }
+  val cavH =
+    when (direction) {
+      Direction.UP, Direction.DOWN -> domeH * 0.72f
+      else -> domeH - cavInsetY * 2f
+    }
+  drawRoundRect(
+    color = Color(0xFF101521).copy(alpha = fadeAlpha),
+    topLeft = Offset(cavLeft, cavTop),
+    size = Size(cavW, cavH),
+    cornerRadius = CornerRadius(cellSize * 0.18f),
+  )
+}
+
+private fun DrawScope.drawDirectionalIndoorGarageShell(
+  tunnel: TunnelState,
+  center: Offset,
+  cellSize: Float,
+  textMeasurer: TextMeasurer,
+  fadeAlpha: Float = 1f,
+) {
+  val dir = tunnel.spawnDirection
+  val isHoriz = dir == Direction.LEFT || dir == Direction.RIGHT
+  val domeW = cellSize * (if (isHoriz) 1.32f else 1.38f)
+  val domeH = cellSize * (if (isHoriz) 1.34f else 1.24f)
+  val left = center.x - domeW * 0.5f
+  val top = center.y - domeH * 0.5f
+
+  // Match exact screenshot colors: Top/Left icy-white, Right/Bottom soft periwinkle-lavender
+  val isLavenderTint = dir == Direction.RIGHT || dir == Direction.DOWN
+  val highlightCol = (if (isLavenderTint) Color(0xFFDCE2FA) else Color(0xFFF8FAFF)).copy(alpha = fadeAlpha)
+  val midCol = (if (isLavenderTint) Color(0xFFA7B0DF) else Color(0xFFD5E0F7)).copy(alpha = fadeAlpha)
+  val shadowCol = (if (isLavenderTint) Color(0xFF7B84BA) else Color(0xFF9AAAD8)).copy(alpha = fadeAlpha)
+  val rimCol = (if (isLavenderTint) Color(0xFF5A6398) else Color(0xFF6E7DAE)).copy(alpha = fadeAlpha)
+
+  // Draw directional 2.5D roof dome leaving doorway mouth open on `dir` side
+  when (dir) {
+    Direction.UP -> {
+      val lipY = top + domeH * 0.14f
+      // Side pillars flanking upper mouth
+      drawRoundRect(
+        brush =
+          Brush.verticalGradient(
+            colors = listOf(midCol, shadowCol),
+            startY = top + domeH * 0.04f,
+            endY = top + domeH,
+          ),
+        topLeft = Offset(left, top + domeH * 0.04f),
+        size = Size(domeW, domeH * 0.96f),
+        cornerRadius = CornerRadius(domeW * 0.24f),
+      )
+      drawRoundRect(
+        color = rimCol,
+        topLeft = Offset(left, top + domeH * 0.04f),
+        size = Size(domeW, domeH * 0.96f),
+        cornerRadius = CornerRadius(domeW * 0.24f),
+        style = Stroke(width = 1.2.dp.toPx()),
+      )
+      // Dark arched mouth opening UP
+      drawRoundRect(
+        color = Color(0xFF101521).copy(alpha = fadeAlpha),
+        topLeft = Offset(left + domeW * 0.14f, top - cellSize * 0.04f),
+        size = Size(domeW * 0.72f, domeH * 0.34f),
+        cornerRadius = CornerRadius(cellSize * 0.16f),
+      )
+      // Top-down curved icy-white roof starting cleanly below the doorway lip
+      drawRoundRect(
+        brush =
+          Brush.verticalGradient(
+            colors = listOf(highlightCol, midCol, shadowCol),
+            startY = lipY,
+            endY = top + domeH - 1.5.dp.toPx(),
+          ),
+        topLeft = Offset(left + 1.5.dp.toPx(), lipY),
+        size = Size(domeW - 3.dp.toPx(), domeH * 0.84f),
+        cornerRadius = CornerRadius(domeW * 0.20f),
+      )
+      // Soft top sheen highlight bar near doorway rim
+      drawRoundRect(
+        color = Color.White.copy(alpha = 0.78f * fadeAlpha),
+        topLeft = Offset(left + domeW * 0.12f, lipY + domeH * 0.04f),
+        size = Size(domeW * 0.76f, domeH * 0.18f),
+        cornerRadius = CornerRadius(domeW * 0.12f),
+      )
+    }
+
+    Direction.DOWN -> {
+      val roofH = domeH * 0.62f
+      // Base periwinkle shell
+      drawRoundRect(
+        brush =
+          Brush.verticalGradient(
+            colors = listOf(highlightCol, midCol, shadowCol),
+            startY = top,
+            endY = top + domeH,
+          ),
+        topLeft = Offset(left, top),
+        size = Size(domeW, domeH * 0.96f),
+        cornerRadius = CornerRadius(domeW * 0.24f),
+      )
+      drawRoundRect(
+        color = rimCol,
+        topLeft = Offset(left, top),
+        size = Size(domeW, domeH * 0.96f),
+        cornerRadius = CornerRadius(domeW * 0.24f),
+        style = Stroke(width = 1.2.dp.toPx()),
+      )
+      // Dark arched tunnel mouth on the bottom face
+      val mouthW = domeW * 0.68f
+      val mouthH = domeH * 0.56f
+      val mouthLeft = center.x - mouthW * 0.5f
+      val mouthTop = top + domeH * 0.44f
+      drawRoundRect(
+        color = Color(0xFF101521).copy(alpha = fadeAlpha),
+        topLeft = Offset(mouthLeft, mouthTop),
+        size = Size(mouthW, mouthH),
+        cornerRadius = CornerRadius(mouthW * 0.34f),
+      )
+      // Highlighted hood ridge above the arch
+      drawRoundRect(
+        brush =
+          Brush.verticalGradient(
+            colors = listOf(highlightCol, midCol),
+            startY = top + 1.5.dp.toPx(),
+            endY = top + roofH,
+          ),
+        topLeft = Offset(left + domeW * 0.08f, top + 1.5.dp.toPx()),
+        size = Size(domeW * 0.84f, roofH * 0.68f),
+        cornerRadius = CornerRadius(domeW * 0.18f),
+      )
+    }
+
+    Direction.LEFT -> {
+      // Base icy shell
+      drawRoundRect(
+        brush =
+          Brush.verticalGradient(
+            colors = listOf(highlightCol, midCol, shadowCol),
+            startY = top,
+            endY = top + domeH,
+          ),
+        topLeft = Offset(left + domeW * 0.04f, top),
+        size = Size(domeW * 0.96f, domeH),
+        cornerRadius = CornerRadius(domeH * 0.24f),
+      )
+      drawRoundRect(
+        color = rimCol,
+        topLeft = Offset(left + domeW * 0.04f, top),
+        size = Size(domeW * 0.96f, domeH),
+        cornerRadius = CornerRadius(domeH * 0.24f),
+        style = Stroke(width = 1.2.dp.toPx()),
+      )
+      // Dark arched mouth opening LEFT
+      val mouthW = domeW * 0.42f
+      val mouthH = domeH * 0.70f
+      drawRoundRect(
+        color = Color(0xFF101521).copy(alpha = fadeAlpha),
+        topLeft = Offset(left - cellSize * 0.04f, center.y - mouthH * 0.5f),
+        size = Size(mouthW, mouthH),
+        cornerRadius = CornerRadius(mouthW * 0.38f),
+      )
+      // Rightward-sloping icy roof dome (covers center + right side of garage, leaving mouth open)
+      drawRoundRect(
+        brush =
+          Brush.verticalGradient(
+            colors = listOf(Color.White.copy(alpha = 0.92f * fadeAlpha), midCol, shadowCol),
+            startY = top + 2.dp.toPx(),
+            endY = top + domeH - 2.dp.toPx(),
+          ),
+        topLeft = Offset(left + domeW * 0.24f, top + 2.dp.toPx()),
+        size = Size(domeW * 0.72f, domeH - 4.dp.toPx()),
+        cornerRadius = CornerRadius(domeH * 0.22f),
+      )
+      // Subtle arch collar highlight along the left lip
+      drawRoundRect(
+        color = rimCol.copy(alpha = 0.55f * fadeAlpha),
+        topLeft = Offset(left + domeW * 0.23f, top + 2.dp.toPx()),
+        size = Size(domeW * 0.10f, domeH - 4.dp.toPx()),
+        cornerRadius = CornerRadius(domeW * 0.05f),
+      )
+    }
+
+    Direction.RIGHT -> {
+      // Base lavender-periwinkle shell
+      drawRoundRect(
+        brush =
+          Brush.verticalGradient(
+            colors = listOf(highlightCol, midCol, shadowCol),
+            startY = top,
+            endY = top + domeH,
+          ),
+        topLeft = Offset(left, top),
+        size = Size(domeW * 0.96f, domeH),
+        cornerRadius = CornerRadius(domeH * 0.24f),
+      )
+      drawRoundRect(
+        color = rimCol,
+        topLeft = Offset(left, top),
+        size = Size(domeW * 0.96f, domeH),
+        cornerRadius = CornerRadius(domeH * 0.24f),
+        style = Stroke(width = 1.2.dp.toPx()),
+      )
+      // Dark arched mouth opening RIGHT
+      val mouthW = domeW * 0.42f
+      val mouthH = domeH * 0.70f
+      drawRoundRect(
+        color = Color(0xFF101521).copy(alpha = fadeAlpha),
+        topLeft = Offset(left + domeW - mouthW + cellSize * 0.04f, center.y - mouthH * 0.5f),
+        size = Size(mouthW, mouthH),
+        cornerRadius = CornerRadius(mouthW * 0.38f),
+      )
+      // Leftward roof dome covering left/center of garage
+      drawRoundRect(
+        brush =
+          Brush.verticalGradient(
+            colors = listOf(highlightCol, midCol, shadowCol),
+            startY = top + 2.dp.toPx(),
+            endY = top + domeH - 2.dp.toPx(),
+          ),
+        topLeft = Offset(left + domeW * 0.04f, top + 2.dp.toPx()),
+        size = Size(domeW * 0.72f, domeH - 4.dp.toPx()),
+        cornerRadius = CornerRadius(domeH * 0.22f),
+      )
+      drawRoundRect(
+        color = rimCol.copy(alpha = 0.55f * fadeAlpha),
+        topLeft = Offset(left + domeW * 0.67f, top + 2.dp.toPx()),
+        size = Size(domeW * 0.10f, domeH - 4.dp.toPx()),
+        cornerRadius = CornerRadius(domeW * 0.05f),
+      )
+    }
+
+    else -> {}
+  }
+
+  if (tunnel.queue.isEmpty()) return
+
+  // Square orange count badge matching Screenshot_2026_1201_122549_25d1e107.png
+  val badgeSize = cellSize * 0.48f
+  val badgeCenter =
+    when (dir) {
+      Direction.UP -> Offset(left + domeW * 0.88f, top + domeH * 0.06f)
+      Direction.LEFT -> Offset(left + domeW * 0.28f, top - badgeSize * 0.12f)
+      Direction.RIGHT -> Offset(left + domeW * 0.48f, center.y)
+      Direction.DOWN -> Offset(left + domeW * 0.12f, top + domeH * 0.04f)
+      else -> Offset(left + domeW * 0.12f, top + domeH * 0.04f)
+    }
+  val outerSize = badgeSize * 1.18f
+  val outerTopLeft = Offset(badgeCenter.x - outerSize * 0.5f, badgeCenter.y - outerSize * 0.5f)
+  val badgeTopLeft = Offset(badgeCenter.x - badgeSize * 0.5f, badgeCenter.y - badgeSize * 0.5f)
+  val outerCorner = CornerRadius(outerSize * 0.22f)
+  val innerCorner = CornerRadius(badgeSize * 0.20f)
+
+  drawRoundRect(
+    color = Color.Black.copy(alpha = 0.26f * fadeAlpha),
+    topLeft = Offset(outerTopLeft.x + 1.dp.toPx(), outerTopLeft.y + 1.5.dp.toPx()),
+    size = Size(outerSize, outerSize),
+    cornerRadius = outerCorner,
+  )
+  drawRoundRect(
+    color = Color(0xFFE0E7F4).copy(alpha = fadeAlpha),
+    topLeft = outerTopLeft,
+    size = Size(outerSize, outerSize),
+    cornerRadius = outerCorner,
+  )
+  drawRoundRect(
+    color = Color(0xFF6B7AA0).copy(alpha = fadeAlpha),
+    topLeft = outerTopLeft,
+    size = Size(outerSize, outerSize),
+    cornerRadius = outerCorner,
+    style = Stroke(width = 1.dp.toPx()),
+  )
+  drawRoundRect(
+    color = Color(0xFFD85B34).copy(alpha = fadeAlpha),
+    topLeft = badgeTopLeft,
+    size = Size(badgeSize, badgeSize),
+    cornerRadius = innerCorner,
+  )
+
+  val fontSizeSp = (cellSize * 0.29f / density).coerceIn(10f, 16f)
+  val countText = tunnel.queue.size.toString()
+  val countLayout =
+    textMeasurer.measure(
+      text = countText,
+      style =
+        TextStyle(
+          fontFamily = FredokaFontFamily,
+          fontWeight = FontWeight.Bold,
+          fontSize = fontSizeSp.sp,
+          color = Color.White,
+        ),
+    )
+  val textTopLeft =
+    Offset(
+      badgeCenter.x - countLayout.size.width * 0.5f,
+      badgeCenter.y - countLayout.size.height * 0.5f,
+    )
+  drawText(
+    textLayoutResult = countLayout,
+    color = OutlineInk.copy(alpha = fadeAlpha),
+    topLeft = Offset(textTopLeft.x + 0.8.dp.toPx(), textTopLeft.y + 0.8.dp.toPx()),
+  )
+  drawText(
+    textLayoutResult = countLayout,
+    alpha = fadeAlpha,
+    topLeft = textTopLeft,
   )
 }
 
@@ -1645,8 +2383,8 @@ private fun DrawScope.drawTunnelPortal(
   )
 }
 
-private const val SEAT_COLS = 4
-private const val SEAT_ROWS = 10
+private fun seatColsForCapacity(capacity: Int): Int =
+  if (capacity <= 24) 3 else 4
 
 /**
  * Draws the open-top bus body centered at (0,0) inside the current Canvas transform:
@@ -1713,18 +2451,18 @@ private fun DrawScope.drawOpenTopBusBody(
     cornerRadius = cornerRadius,
   )
 
-  val rows = ((vehicle.capacity + SEAT_COLS - 1) / SEAT_COLS).coerceAtLeast(1)
-  val padX = fullOpenW * 0.03f
-  val padY = fullOpenH * 0.035f
+  val seatCols = seatColsForCapacity(vehicle.capacity)
+  val rows = ((vehicle.capacity + seatCols - 1) / seatCols).coerceAtLeast(1)
+  val padX = fullOpenW * 0.035f
+  val padY = fullOpenH * 0.030f
   val usableW = (fullOpenW - padX * 2f).coerceAtLeast(4f)
   val usableH = (fullOpenH - padY * 2f).coerceAtLeast(4f)
-  val colPitch = usableW / SEAT_COLS.toFloat()
-  val rowPitch = min(usableH / rows.toFloat(), colPitch * 1.14f)
-  val unit = min(colPitch, rowPitch)
+  val colPitch = usableW / seatCols.toFloat()
+  val rowPitch = usableH / rows.toFloat()
 
-  if (visibleHeads > 0 && open > 0.20f) {
-    // Smooth, luminous, completely borderless 3D chibi passenger heads packed 4-per-row cleanly inside the open cabin
-    val headR = (unit * 0.42f).coerceAtLeast(1.8f)
+  if (open > 0.20f) {
+    // Smooth, luminous, borderless 3D chubby chibi passenger heads (3-per-row for 16/24, 4-per-row for 40)
+    val headR = min(colPitch * 0.45f, rowPitch * 0.55f).coerceAtLeast(2.0f)
     val highlightPeak =
       if (vehicle.color == VehicleColor.WHITE) Color.White
       else lerp(vehicle.color.roofLight, Color.White, 0.16f)
@@ -1733,6 +2471,12 @@ private fun DrawScope.drawOpenTopBusBody(
     val edgeBodyColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.34f)
     val shoulderColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.18f)
     val shineR = (headR * 0.19f).coerceAtLeast(0.65f)
+
+    val seatWellW = colPitch * 0.78f
+    val seatWellH = rowPitch * 0.74f
+    val seatWellCorner = CornerRadius(min(seatWellW, seatWellH) * 0.24f)
+    val seatWellFill = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.38f)
+    val seatWellBorder = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.52f)
 
     clipRect(
       left = curLeft + 0.8f,
@@ -1745,39 +2489,69 @@ private fun DrawScope.drawOpenTopBusBody(
       var seatIdx = 0
       for (r in 0 until rows) {
         val sy = gridStartY + r * rowPitch
-        for (c in 0 until SEAT_COLS) {
-          if (seatIdx >= visibleHeads) break
-          val sx = gridStartX + c * colPitch
+        val seatsInThisRow =
+          if (r == rows - 1 && vehicle.capacity % seatCols != 0) {
+            vehicle.capacity % seatCols
+          } else {
+            seatCols
+          }
+        val rowStartX =
+          if (seatsInThisRow < seatCols) {
+            fullLeft + (fullOpenW - (seatsInThisRow - 1) * colPitch) * 0.5f
+          } else {
+            gridStartX
+          }
 
-          // 1. Soft hue-matched seated shoulders tucked cleanly beneath the head (zero dark border)
-          val shW = headR * 1.48f
-          val shH = headR * 0.72f
-          val shTop = sy + headR * 0.16f
-          drawOval(
-            color = shoulderColor,
-            topLeft = Offset(sx - shW * 0.5f, shTop),
-            size = Size(shW, shH),
-          )
+        for (c in 0 until seatsInThisRow) {
+          if (seatIdx >= vehicle.capacity) break
+          val sx = rowStartX + c * colPitch
 
-          // 2. Smooth borderless 3D spherical chibi head (richly saturated hue with clean 3D depth)
-          val headCenter = Offset(sx, sy - headR * 0.06f)
-          drawCircle(
-            brush =
-              Brush.radialGradient(
-                colors = listOf(highlightPeak, upperTint, midBodyColor, edgeBodyColor),
-                center = Offset(headCenter.x - headR * 0.28f, headCenter.y - headR * 0.30f),
-                radius = (headR * 1.32f).coerceAtLeast(1f),
-              ),
-            radius = headR,
-            center = headCenter,
-          )
+          if (seatIdx >= visibleHeads) {
+            // Crisp recessed empty seat indent
+            drawRoundRect(
+              color = seatWellFill,
+              topLeft = Offset(sx - seatWellW * 0.5f, sy - seatWellH * 0.5f),
+              size = Size(seatWellW, seatWellH),
+              cornerRadius = seatWellCorner,
+            )
+            drawRoundRect(
+              color = seatWellBorder,
+              topLeft = Offset(sx - seatWellW * 0.5f, sy - seatWellH * 0.5f),
+              size = Size(seatWellW, seatWellH),
+              cornerRadius = seatWellCorner,
+              style = Stroke(width = (headR * 0.12f).coerceAtLeast(0.7f)),
+            )
+          } else {
+            // 1. Soft hue-matched seated shoulders tucked cleanly beneath the head (zero dark border)
+            val shW = headR * 1.48f
+            val shH = headR * 0.72f
+            val shTop = sy + headR * 0.16f
+            drawOval(
+              color = shoulderColor,
+              topLeft = Offset(sx - shW * 0.5f, shTop),
+              size = Size(shW, shH),
+            )
 
-          // 3. Subtle crisp specular crown dot
-          drawCircle(
-            color = Color.White.copy(alpha = 0.34f),
-            radius = shineR,
-            center = Offset(headCenter.x - headR * 0.28f, headCenter.y - headR * 0.30f),
-          )
+            // 2. Smooth borderless 3D spherical chibi head (richly saturated hue with clean 3D depth)
+            val headCenter = Offset(sx, sy - headR * 0.06f)
+            drawCircle(
+              brush =
+                Brush.radialGradient(
+                  colors = listOf(highlightPeak, upperTint, midBodyColor, edgeBodyColor),
+                  center = Offset(headCenter.x - headR * 0.28f, headCenter.y - headR * 0.30f),
+                  radius = (headR * 1.32f).coerceAtLeast(1f),
+                ),
+              radius = headR,
+              center = headCenter,
+            )
+
+            // 3. Subtle crisp specular crown dot
+            drawCircle(
+              color = Color.White.copy(alpha = 0.34f),
+              radius = shineR,
+              center = Offset(headCenter.x - headR * 0.28f, headCenter.y - headR * 0.30f),
+            )
+          }
           seatIdx++
         }
       }
@@ -1790,7 +2564,7 @@ private fun DrawScope.drawOpenTopBusBody(
     topLeft = Offset(curLeft, curTop),
     size = Size(curW, curH),
     cornerRadius = cornerRadius,
-    style = Stroke(width = (unit * 0.14f).coerceAtLeast(1.0.dp.toPx())),
+    style = Stroke(width = (colPitch * 0.14f).coerceAtLeast(1.0.dp.toPx())),
   )
 }
 
@@ -2041,6 +2815,7 @@ fun PlayfieldEffectsOverlay(
   isOrthographicLot: Boolean = false,
   vipHelicopter: VipHelicopterState? = null,
   uprightMysteryGlyph: Boolean = true,
+  useWinterSlotLayout: Boolean = false,
   passengerSizeScale: Float = 1.0f,
   passengerHeadScale: Float = 1.0f,
   passengerWidthScale: Float = 1.0f,
@@ -2053,8 +2828,8 @@ fun PlayfieldEffectsOverlay(
     val w = size.width
     val h = size.height
 
-    val lotTop = h * 0.452f
-    val lotH = h * 0.455f
+    val lotTop = h * (if (useWinterSlotLayout) 0.448f else 0.452f)
+    val lotH = h * (if (useWinterSlotLayout) 0.465f else 0.455f)
     val m =
       computeLotMetrics(
         w,
@@ -2063,11 +2838,12 @@ fun PlayfieldEffectsOverlay(
         gridRows,
         density,
         isOrthographic = isOrthographicLot,
+        useWinterSlotLayout = useWinterSlotLayout,
       )
     val cellPx = m.cellPx
     val gapPx = m.gapPx
 
-    val entryLaneY = h * 0.448f
+    val entryLaneY = h * (if (useWinterSlotLayout) 0.442f else 0.448f)
     val rightGapY = h * 0.437f
     val leftRoadX = w * 0.088f
     val rightRoadX = w * 0.912f
@@ -2088,6 +2864,7 @@ fun PlayfieldEffectsOverlay(
             densityPxPerDp = 1.dp.toPx(),
             slotIndex = v.slotIndex,
             capacity = v.capacity,
+            useWinterSlotLayout = useWinterSlotLayout,
           )
         val startPt = Offset(slotLayout.centerX, slotLayout.centerY)
         val exitLaneY = h * 0.430f
@@ -2184,6 +2961,7 @@ fun PlayfieldEffectsOverlay(
           gridRows = gridRows,
           isOrthographicLot = isOrthographicLot,
           vehicle = v,
+          useWinterSlotLayout = useWinterSlotLayout,
         )
       val rawP = v.animProgress.coerceIn(0f, 1f)
       val easedT = exitEase(rawP)
@@ -2299,18 +3077,19 @@ fun PlayfieldEffectsOverlay(
     // 2. Jumping passengers (arcing fast and smoothly from track into parked bus open roof)
     val jumpColWidth = w * 0.0445f * passengerSizeScale.coerceIn(0.65f, 1.50f)
     for (jump in jumpingPassengers) {
-      val sprite = assets.getPassengerSprite(jump.color) ?: continue
+      val sprite = assets.getPassengerSprite(jump.color)
       val (sCols, sRows) = assets.getPassengerGrid(jump.color)
       val p = jump.progress.coerceIn(0f, 1f)
       val sx = jump.startNormX * w
       val sy = jump.startNormY * h
-      val ex = slotCenterXNorm(jump.targetSlotIndex) * w
-      val ey = SLOT_CENTER_Y_NORM * h - bayH * 0.06f
+      val ex = slotCenterXNorm(jump.targetSlotIndex, useWinterSlotLayout) * w
+      val ey = slotCenterYNorm(useWinterSlotLayout) * h - bayH * 0.06f
 
       val arcY = sin(p * PI).toFloat() * h * 0.065f
       val curX = sx + (ex - sx) * p
       val curY = sy + (ey - sy) * p - arcY
       val scaleIn = (1.0f - p * 0.40f).coerceIn(0.48f, 1.1f)
+      val jumpAngleRad = atan2(ey - sy, ex - sx)
 
       drawPassengerAsset(
         sprite = sprite,
@@ -2320,10 +3099,13 @@ fun PlayfieldEffectsOverlay(
         alpha = (1f - (p - 0.86f).coerceAtLeast(0f) / 0.14f).coerceIn(0f, 1f),
         uniformScale = scaleIn,
         pose = POSE_LEVEL2_FRONT,
+        facingAngleRad = jumpAngleRad,
         beatPhase = p * 2f,
         sheetCols = sCols,
         sheetRows = sRows,
         isWalking = true,
+        isHopping = true,
+        hopProgress = p,
         headScale = passengerHeadScale,
         widthScale = passengerWidthScale,
         heightScale = passengerHeightScale,
@@ -2577,6 +3359,7 @@ fun PlayfieldEffectsOverlay(
           densityPxPerDp = 1.dp.toPx(),
           slotIndex = vipHelicopter.targetSlotIndex,
           capacity = cap,
+          useWinterSlotLayout = useWinterSlotLayout,
         )
       val destPos = Offset(slotLayout.centerX, slotLayout.centerY)
 

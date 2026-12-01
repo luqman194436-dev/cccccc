@@ -68,9 +68,9 @@ object IsoBusSpriteFactory {
 
   fun parkedBusHeightForCapacity(capacity: Int): Int =
     when (parkedBusTierForCapacity(capacity)) {
-      0 -> 490
-      1 -> 565
-      else -> 630
+      0 -> 440
+      1 -> 545
+      else -> 640
     }
 
   fun renderParkedBus(busColor: VehicleColor, capacity: Int = 16): ImageBitmap {

@@ -126,7 +126,8 @@ class MainActivity : ComponentActivity() {
               onSelectLevel = { level ->
                 if (pendingTransitionTarget == null) {
                   gameViewModel.soundEngine.playClick()
-                  pendingIsJump = true
+                  gameViewModel.jumpToLevel(level, playClickSound = false)
+                  pendingIsJump = false
                   pendingIsFreshStart = false
                   pendingTransitionTarget = true to level
                 }
@@ -157,7 +158,7 @@ class MainActivity : ComponentActivity() {
               viewModel = gameViewModel,
               onNavigateHome = {
                 if (pendingTransitionTarget == null) {
-                  gameViewModel.saveMidLevelProgressIfActive()
+                  gameViewModel.onNavigateHomeFromGame()
                   gameViewModel.soundEngine.playClick()
                   pendingIsJump = false
                   pendingIsFreshStart = false
